@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# OS files
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Local secrets / envs
+.env*
+*.key
+*.pem
+api-key*
+*.log
+
+# Build artifacts
+build/
+dist/
+*.tar
+*.tar.gz
+*.zip
+
+# Local device dumps
+cubeswitch/library.json
+cubeswitch/state.json
+cubeswitch/home_cache.json
+cubeswitch/timing.log
