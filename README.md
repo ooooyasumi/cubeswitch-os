@@ -5,7 +5,7 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
 
 <div align="center">
 
-<img src="./install/cubeswitch-logo.png" alt="CubeSwitch OS" width="110" />
+<img src="./install/cubeswitch-logo.png" alt="CubeSwitch OS" width="180" />
 
 <p>
   <img src="https://img.shields.io/badge/Platform-MustardOS%20(muOS)%202606.0%2B-4EA94B?style=flat-square" alt="Platform" />
@@ -49,36 +49,48 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
     <td align="center" width="50%">
       <img src="./docs/screenshots/home.png" alt="CubeSwitch Home" width="420" />
       <br />
-      <sub>Home — Switch-style tile row, top-left avatar settings entry, status bar with charging bolt</sub>
+      <sub>Home — real device capture: Switch-style tile row with real game covers, status bar (charging bolt), bottom shortcut circles</sub>
     </td>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/library-list.png" alt="Library list" width="420" />
+      <img src="./docs/screenshots/home-avatar.png" alt="Avatar focused" width="420" />
+      <br />
+      <sub>Top-left avatar focused (press Up + A) — entry to CubeSwitch settings</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/library-grid.png" alt="All games grid" width="420" />
+      <br />
+      <sub>All Games — dense cover grid with async decode priority expanding from the cursor outward</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/library-carousel.png" alt="All games horizontal strip" width="420" />
+      <br />
+      <sub>All Games — horizontal cover strip / 3-column layout (L2/R2 zooms through 4 layouts)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/library-list.png" alt="All games list" width="420" />
       <br />
       <sub>All Games — list + cover preview (L1/R1 and Left/Right page)</sub>
     </td>
-  </tr>
-  <tr>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/library-grid.png" alt="Library grid" width="420" />
+      <img src="./docs/screenshots/cs-settings.png" alt="CubeSwitch settings" width="420" />
       <br />
-      <sub>All Games — 3-column cover grid with async decoding priority from the cursor outward</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="./docs/screenshots/library-carousel.png" alt="Library carousel" width="420" />
-      <br />
-      <sub>All Games — horizontal cover strip (Up/Down and L1/R1 page)</sub>
+      <sub>CubeSwitch Settings — CubeSwitch-only preferences opened from the top-left avatar</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/settings.png" alt="CubeSwitch Settings" width="420" />
+      <img src="./docs/screenshots/home-sysconfig.png" alt="System settings shortcut" width="420" />
       <br />
-      <sub>CubeSwitch Settings — launched from the top-left avatar</sub>
+      <sub>Bottom-bar gear "系统设置" selected — press A to leave CubeSwitch for native muOS settings</sub>
     </td>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/native-muconfig.png" alt="muOS native config in CubeSwitch theme" width="420" />
+      <img src="./docs/screenshots/native-muconfig.png" alt="Native muOS muxconfig" width="420" />
       <br />
-      <sub>Native muOS system settings with the bundled CubeSwitch dark cyan theme, B returns to CubeSwitch</sub>
+      <sub>Native muOS muxconfig (real system settings, not a CubeSwitch screen) skinned with the bundled CubeSwitch theme; press B to return to CubeSwitch</sub>
     </td>
   </tr>
 </table>
@@ -91,11 +103,11 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
 - **All Games library with 4 zoom levels** — list + preview, dense grid, 3-column grid, and horizontal cover strip (L2/R2 to switch). Supports favourites (X), filter/sort drawer (Y), and debounced state persistence.
 - **Smooth high-speed browsing** — covers are decoded asynchronously on a worker thread with a cursor-centred outward priority queue (`+1, -1, +2, -2, ...`, radial in grids). Fast paging (D-pad, L1/R1) never blocks the render thread, and covers already passed are dropped from the queue. Covers are prefetched around the cursor and uploaded to GPU within a per-frame budget; text truncation uses `TTF_SizeUTF8` to avoid throwaway textures.
 - **Charging UI like Switch** — when charging, the battery fill turns bright lime-green and a slim white lightning bolt is shown to the right of the battery.
-- **CubeSwitch settings via avatar** — press Up from the home game row to focus the top-left avatar, press A to open CubeSwitch Settings:
+- **CubeSwitch settings via avatar** — press Up from the home game row to focus the top-left avatar, press A to open the CubeSwitch-only settings panel (this is a separate lightweight settings panel, not muOS's native settings):
   - **外观与音效**: UI sound toggle, volume, accent colour, motion, favourite badge, top Wi-Fi icon
   - **游戏库**: home game count (8/10/12), library layout, rescan games & covers
   - **关于与切换**: device/library info, open native muOS settings, return to original muOS desktop
-- **Native muOS settings integration** — bottom-bar "系统设置" exits CubeSwitch and opens the real `muxconfig`; pressing B returns directly to CubeSwitch without being stuck in the default launcher. A bundled `CubeSwitch` muOS theme skins native settings (dark background, cyan focus bar, grid icons with no text overlap, matching boot/charge logos and sounds).
+- **Native muOS settings integration** — the bottom-bar gear ("系统设置") is NOT a CubeSwitch settings page: pressing A exits CubeSwitch and launches muOS's real native `muxconfig`; pressing B returns directly to CubeSwitch without being stuck in the default launcher. A bundled `CubeSwitch` muOS theme skins native settings (dark background, cyan focus bar, grid icons with no text overlap, matching boot/charge logos and sounds).
 - **Quick Menu (M / Menu button)** — volume, brightness, sleep, reboot, shutdown, with confirmation dialogs.
 
 ## Requirements
@@ -249,7 +261,7 @@ Important safety rules:
 │   ├── install.sh             # One-shot installer script (run on handheld)
 │   ├── frontend.sh.cubeswitch # Patched /opt/muos/script/mux/frontend.sh
 │   └── cubeswitch-logo.png    # Project icon
-├── docs/screenshots/          # Clean preview screenshots
+├── docs/screenshots/          # Real device screenshots (720x720)
 ├── VERSION                    # 0.1.0
 ├── CHANGELOG.md / CHANGELOG.zh-CN.md
 └── README.md / README.zh-CN.md

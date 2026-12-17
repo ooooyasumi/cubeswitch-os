@@ -5,7 +5,7 @@
 
 <div align="center">
 
-<img src="./install/cubeswitch-logo.png" alt="CubeSwitch OS" width="110" />
+<img src="./install/cubeswitch-logo.png" alt="CubeSwitch OS" width="180" />
 
 <p>
   <img src="https://img.shields.io/badge/Platform-MustardOS%20(muOS)%202606.0%2B-4EA94B?style=flat-square" alt="Platform" />
@@ -49,36 +49,48 @@
     <td align="center" width="50%">
       <img src="./docs/screenshots/home.png" alt="CubeSwitch 首页" width="420" />
       <br />
-      <sub>首页 — Switch 风格封面横排、左上角头像设置入口、顶部状态栏（含充电闪电）</sub>
+      <sub>首页（真机实拍）— Switch 风格封面横排（真实游戏封面）、顶部状态栏（充电闪电）、底部圆形快捷按钮</sub>
     </td>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/library-list.png" alt="列表视图" width="420" />
+      <img src="./docs/screenshots/home-avatar.png" alt="左上角头像聚焦" width="420" />
+      <br />
+      <sub>左上角头像聚焦（按上 + A）— CubeSwitch 精简设置入口</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/library-grid.png" alt="全部游戏网格" width="420" />
+      <br />
+      <sub>全部游戏 — 密集体网格，以光标为中心向四周展开异步解码</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/library-carousel.png" alt="全部游戏横排" width="420" />
+      <br />
+      <sub>全部游戏 — 横向封面条 / 三列布局（L2/R2 在 4 种布局间切换）</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/library-list.png" alt="全部游戏列表" width="420" />
       <br />
       <sub>全部游戏 — 列表 + 大图预览（L1/R1 及左/右键翻页）</sub>
     </td>
-  </tr>
-  <tr>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/library-grid.png" alt="网格视图" width="420" />
+      <img src="./docs/screenshots/cs-settings.png" alt="CubeSwitch 设置" width="420" />
       <br />
-      <sub>全部游戏 — 三列封面网格，以光标为中心向四周展开异步解码</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="./docs/screenshots/library-carousel.png" alt="横排视图" width="420" />
-      <br />
-      <sub>全部游戏 — 单个游戏横排（上/下键及 L1/R1 翻页）</sub>
+      <sub>CubeSwitch 精简设置 — 通过左上角头像进入的 CubeSwitch 专属设置</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="./docs/screenshots/settings.png" alt="CubeSwitch 设置" width="420" />
+      <img src="./docs/screenshots/home-sysconfig.png" alt="底栏系统设置选中" width="420" />
       <br />
-      <sub>CubeSwitch 设置 — 通过左上角个人头像进入</sub>
+      <sub>底栏「系统设置」选中 — 按 A 离开 CubeSwitch，进入原生 muOS 设置</sub>
     </td>
     <td align="center" width="50%">
       <img src="./docs/screenshots/native-muconfig.png" alt="原生 muOS 设置" width="420" />
       <br />
-      <sub>原生 muOS 系统设置 — 套用 CubeSwitch 暗黑青蓝主题，按 B 直接返回 CubeSwitch</sub>
+      <sub>原生 muOS 系统设置（muxconfig，不是 CubeSwitch 页面），套用 CubeSwitch 主题；按 B 返回 CubeSwitch</sub>
     </td>
   </tr>
 </table>
@@ -91,11 +103,11 @@
 - **全部游戏四种缩放布局** — 列表+预览、小网格、三列网格、单个游戏横排（L2/R2 切换），支持收藏（X）、筛选排序抽屉（Y），筛选记忆延迟落盘。
 - **高速翻页不卡顿** — 封面由后台线程异步解码，优先级队列按「从当前光标向四周展开」的顺序调度（横排为 ±1、±2…，网格为径向距离排序）。快速翻页时主渲染线程绝不被图片解码阻塞，滑出光标范围的旧封面请求会自动丢弃；同时围绕光标做封面预取，每帧按预算上传 GPU 纹理；标题截断测量改用 TTF_SizeUTF8，避免反复生成丢弃文字纹理。
 - **Switch 同款充电显示** — 充电时电池填充变为亮草绿色（#5EF718），电池右侧显示细长白色小闪电，与 Switch UI 一致。
-- **左上角头像进入 CubeSwitch 设置** — 首页游戏行按上聚焦左上角头像，按 A 打开设置：
+- **左上角头像进入 CubeSwitch 设置** — 首页游戏行按上聚焦左上角头像，按 A 打开 CubeSwitch 精简设置面板（这是 CubeSwitch 自己的轻量设置，不是 muOS 原生设置）：
   - **外观与音效**：界面音效开关、音效音量、焦点颜色、过渡动画、封面收藏标记、顶部无线图标
   - **游戏库**：首页游戏数（8/10/12 款）、游戏库布局、重新扫描游戏与封面
   - **关于与切换**：主机/游戏库信息、打开原生设置、切回原版桌面
-- **原生 muOS 设置联动** — 底栏「系统设置」直接退出并进入真正的 muxconfig；按 B 直接回到 CubeSwitch。附带 CubeSwitch 主题（暗黑底色、青蓝焦点条、八宫格矢量图标且不叠字、开关机/充电 Logo 与音效）。
+- **原生 muOS 设置联动** — 底栏齿轮「系统设置」不是 CubeSwitch 设置页：按 A 会退出 CubeSwitch 并进入 muOS 原生 muxconfig；按 B 直接回到 CubeSwitch。附带 CubeSwitch 主题（暗黑底色、青蓝焦点条、八宫格矢量图标且不叠字、开关机/充电 Logo 与音效）。
 - **快捷菜单（M / Menu 键）** — 音量、亮度、休眠、重启、关机，带确认弹窗。
 
 ## 运行要求
@@ -243,7 +255,7 @@ https://github.com/ooooyasumi/cubeswitch-os
 │   ├── install.sh             # 掌机端一键安装脚本
 │   ├── frontend.sh.cubeswitch # 修改后的 /opt/muos/script/mux/frontend.sh
 │   └── cubeswitch-logo.png    # 项目图标
-├── docs/screenshots/          # 干净的预览截图
+├── docs/screenshots/          # 真机实拍截图（720x720）
 ├── VERSION                    # 0.1.0
 ├── CHANGELOG.md / CHANGELOG.zh-CN.md
 └── README.md / README.zh-CN.md
