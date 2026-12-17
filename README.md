@@ -29,9 +29,9 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
   &nbsp;·&nbsp;
   <a href="#preview">Preview</a>
   &nbsp;·&nbsp;
-  <a href="#installation">Installation</a>
+  <a href="#ai-install-guide"><strong>🤖 AI Install Guide</strong></a>
   &nbsp;·&nbsp;
-  <a href="#ai-install-guide">AI Install Prompt</a>
+  <a href="#installation">Installation</a>
   &nbsp;·&nbsp;
   <a href="#notes--tips">Notes</a>
   &nbsp;·&nbsp;
@@ -41,6 +41,9 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
 </div>
 
 ---
+
+> [!IMPORTANT]
+> **Don't want to type commands?** Copy the [AI Install Prompt](#ai-install-guide) (plus this repo URL) to ChatGPT / Claude / Gemini and let it walk you through installation step by step. Manual steps are in [Installation](#installation).
 
 ## Preview
 
@@ -124,6 +127,39 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
 > 1. `/mnt/mmc/MUOS/cubeswitch/` (new frontend folder)
 > 2. `/mnt/mmc/MUOS/theme/CubeSwitch/` (optional theme, enabled via muOS theme setting or `SET_VAR_DURABLE`)
 > 3. `/opt/muos/script/mux/frontend.sh` (patched with a CubeSwitch launch + return hook; original backed up as `frontend.sh.cubeswitch-original`)
+
+## AI Install Guide (Recommended)
+
+> [!TIP]
+> **Easiest way to install: let an AI assistant guide you.** Copy the prompt block below together with the project URL into ChatGPT / Claude / Gemini. The AI will check your muOS version, help connect the handheld over SSH, run the one-shot installer, and give rollback steps if anything goes wrong.
+
+Copy the block below to an AI assistant (ChatGPT/Claude/Gemini/etc.) together with this repository URL. The AI will walk you through installing CubeSwitch on a compatible muOS handheld.
+
+```text
+You are installing "CubeSwitch OS" on a MustardOS (muOS) handheld. Use this project as the source of truth:
+https://github.com/ooooyasumi/cubeswitch-os
+
+Goal: install the CubeSwitch SDL2 desktop frontend and the CubeSwitch muOS theme on the user's handheld (tested on Anbernic RG CubeXX, 720x720, muOS 2606.0 Andromeda, aarch64), without losing games, saves, BIOS, favourites or user settings.
+
+Steps you must guide the user through:
+1. Confirm their device runs muOS 2606.0+ and has ~5 MB free on /mnt/mmc.
+2. Download/clone the repository from the URL above onto their PC/Mac.
+3. Get the handheld onto the same Wi-Fi as the computer and find its IP address. SSH is normally root@<handheld-ip> on port 22; ask the user for their own SSH credentials if needed and never echo passwords.
+4. Copy the repo's install/, cubeswitch/ and theme/ folders to /mnt/mmc/MUOS/cubeswitch-src/ on the handheld (via scp, SFTP, or by mounting the TF card).
+5. SSH into the handheld and run: sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh
+   - The script backs up /opt/muos/script/mux/frontend.sh to frontend.sh.cubeswitch-original, copies CubeSwitch to /mnt/mmc/MUOS/cubeswitch, copies theme/CubeSwitch to /mnt/mmc/MUOS/theme/CubeSwitch, writes enabled=1 and syncs.
+6. Optionally activate the theme: run ". /opt/muos/script/var/config.sh && SET_VAR_DURABLE config theme/active CubeSwitch && sync" (or select CubeSwitch in muOS Settings → Theme).
+7. Reboot the handheld. Verify CubeSwitch starts. Tell the user how to open CubeSwitch settings (Home → Up to top-left avatar → A), how to open native muOS settings (bottom bar gear → A) and how B returns to CubeSwitch, and how to switch back to stock muOS (Home → Power → Return to stock muOS desktop).
+8. If anything goes wrong, guide the user to restore /opt/muos/script/mux/frontend.sh from frontend.sh.cubeswitch-original or remove /mnt/mmc/MUOS/cubeswitch/enabled, then reboot.
+
+Important safety rules:
+- Do not modify /opt/muos/frontend/muxfrontend (muOS checks its integrity).
+- Back up frontend.sh before replacing it (the installer already does this).
+- Do not delete or overwrite user ROMs, saves, BIOS or settings.
+- CubeSwitch requires a 720x720 muOS device; warn the user if their resolution or muOS version differs.
+```
+
+Prefer manual installation? Jump to [Installation](#installation).
 
 ## Installation
 
@@ -214,34 +250,6 @@ reboot
 - **Screen size**: designed for 720×720. Other resolutions may work but are not officially tested.
 - **If CubeSwitch fails to start**: the patched `frontend.sh` falls back to `muxfrontend` automatically; you can also run `sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh` again after fixing copy issues or remove `/mnt/mmc/MUOS/cubeswitch/enabled` to return to stock launcher.
 - **SSH/file transfer**: use a standard SCp/SFTP client or USB card reader; credentials are whatever your muOS SSH config uses (do not share your password).
-
-## AI Install Guide
-
-Copy the block below to an AI assistant (ChatGPT/Claude/Gemini/etc.) together with this repository URL. The AI will walk you through installing CubeSwitch on a compatible muOS handheld.
-
-```text
-You are installing "CubeSwitch OS" on a MustardOS (muOS) handheld. Use this project as the source of truth:
-https://github.com/ooooyasumi/cubeswitch-os
-
-Goal: install the CubeSwitch SDL2 desktop frontend and the CubeSwitch muOS theme on the user's handheld (tested on Anbernic RG CubeXX, 720x720, muOS 2606.0 Andromeda, aarch64), without losing games, saves, BIOS, favourites or user settings.
-
-Steps you must guide the user through:
-1. Confirm their device runs muOS 2606.0+ and has ~5 MB free on /mnt/mmc.
-2. Download/clone the repository from the URL above onto their PC/Mac.
-3. Get the handheld onto the same Wi-Fi as the computer and find its IP address. SSH is normally root@<handheld-ip> on port 22; ask the user for their own SSH credentials if needed and never echo passwords.
-4. Copy the repo's install/, cubeswitch/ and theme/ folders to /mnt/mmc/MUOS/cubeswitch-src/ on the handheld (via scp, SFTP, or by mounting the TF card).
-5. SSH into the handheld and run: sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh
-   - The script backs up /opt/muos/script/mux/frontend.sh to frontend.sh.cubeswitch-original, copies CubeSwitch to /mnt/mmc/MUOS/cubeswitch, copies theme/CubeSwitch to /mnt/mmc/MUOS/theme/CubeSwitch, writes enabled=1 and syncs.
-6. Optionally activate the theme: run ". /opt/muos/script/var/config.sh && SET_VAR_DURABLE config theme/active CubeSwitch && sync" (or select CubeSwitch in muOS Settings → Theme).
-7. Reboot the handheld. Verify CubeSwitch starts. Tell the user how to open CubeSwitch settings (Home → Up to top-left avatar → A), how to open native muOS settings (bottom bar gear → A) and how B returns to CubeSwitch, and how to switch back to stock muOS (Home → Power → Return to stock muOS desktop).
-8. If anything goes wrong, guide the user to restore /opt/muos/script/mux/frontend.sh from frontend.sh.cubeswitch-original or remove /mnt/mmc/MUOS/cubeswitch/enabled, then reboot.
-
-Important safety rules:
-- Do not modify /opt/muos/frontend/muxfrontend (muOS checks its integrity).
-- Back up frontend.sh before replacing it (the installer already does this).
-- Do not delete or overwrite user ROMs, saves, BIOS or settings.
-- CubeSwitch requires a 720x720 muOS device; warn the user if their resolution or muOS version differs.
-```
 
 ## Project Structure
 

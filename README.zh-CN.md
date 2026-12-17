@@ -29,9 +29,9 @@
   &nbsp;·&nbsp;
   <a href="#界面预览">界面预览</a>
   &nbsp;·&nbsp;
-  <a href="#安装方法">安装方法</a>
+  <a href="#ai-安装引导"><strong>🤖 AI 安装引导</strong></a>
   &nbsp;·&nbsp;
-  <a href="#ai-安装引导">AI 安装引导</a>
+  <a href="#安装方法">安装方法</a>
   &nbsp;·&nbsp;
   <a href="#注意事项">注意事项</a>
   &nbsp;·&nbsp;
@@ -41,6 +41,9 @@
 </div>
 
 ---
+
+> [!IMPORTANT]
+> **不想自己敲命令？** 把 [AI 安装引导](#ai-安装引导) 的提示词和本项目地址复制给 ChatGPT / Claude / Gemini，让它一步步带你完成安装。想手动安装请看 [安装方法](#安装方法)。
 
 ## 界面预览
 
@@ -125,6 +128,39 @@
 > 2. /mnt/mmc/MUOS/theme/CubeSwitch/（可选主题）
 > 3. /opt/muos/script/mux/frontend.sh（注入 CubeSwitch 启动与返回钩子；原文件自动备份为 frontend.sh.cubeswitch-original）
 
+## AI 安装引导（推荐）
+
+> [!TIP]
+> **最省心的安装方式：让 AI 助手一步步带你装。** 把下面的提示词代码块连同项目地址一起复制给 ChatGPT / Claude / Gemini，AI 会先确认你的 muOS 版本、引导你连接掌机 SSH、执行一键安装脚本，遇到异常也会给出还原步骤。
+
+把下面代码块复制给任意 AI 助手（ChatGPT / Claude / Gemini 等），AI 会依据本项目地址一步步引导你完成安装：
+
+~~~text
+你正在帮助用户在 MustardOS（muOS）掌机上安装「CubeSwitch OS」。请以这个项目作为唯一信息源：
+https://github.com/ooooyasumi/cubeswitch-os
+
+目标：在兼容 muOS 掌机（已实测 Anbernic RG CubeXX，720x720，muOS 2606.0 Andromeda，aarch64）上安装 CubeSwitch SDL2 桌面前端与 CubeSwitch 主题，且不丢失游戏、存档、BIOS、收藏和用户设置。
+
+请按以下步骤引导用户：
+1. 确认设备运行 muOS 2606.0 或更新版本，且 /mnt/mmc 至少有约 5 MB 可用空间。
+2. 引导用户从上面的地址下载或克隆仓库到电脑。
+3. 让掌机和电脑连到同一个 Wi-Fi，并找到掌机 IP。SSH 一般是 root@<掌机IP> 端口 22；如需要凭据请让用户自行输入，绝不回显密码。
+4. 把仓库里的 install/、cubeswitch/、theme/ 复制到掌机的 /mnt/mmc/MUOS/cubeswitch-src/（可用 scp、SFTP 或读卡器挂载 TF 卡）。
+5. SSH 登录掌机并执行：sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh
+   - 脚本会把 /opt/muos/script/mux/frontend.sh 备份为 frontend.sh.cubeswitch-original，把前端复制到 /mnt/mmc/MUOS/cubeswitch，把主题复制到 /mnt/mmc/MUOS/theme/CubeSwitch，写入 enabled=1 并 sync。
+6. 可选步骤：在 muOS 设置 → 主题中选择 CubeSwitch，让原生设置也使用暗黑青蓝主题。
+7. 重启掌机，确认 CubeSwitch 正常启动。告诉用户如何打开 CubeSwitch 设置（首页游戏行按上选中左上角头像后按 A）、如何进入原生 muOS 设置（底栏齿轮按 A）以及如何按 B 返回 CubeSwitch；如何切回原版桌面（首页底栏 → 电源 → 切回原版桌面）。
+8. 如果出现异常，引导用户用 frontend.sh.cubeswitch-original 还原 frontend.sh，或删除 /mnt/mmc/MUOS/cubeswitch/enabled 后重启。
+
+重要安全规则：
+- 不要修改 /opt/muos/frontend/muxfrontend（muOS 会校验完整性）。
+- 覆盖 frontend.sh 之前必须备份（install.sh 已内置备份）。
+- 不要删除或覆盖用户的 ROM、存档、BIOS 或设置。
+- CubeSwitch 需要 720x720 的 muOS 设备；如果用户的分辨率或 muOS 版本不符，请先提醒风险。
+~~~
+
+想自己手动安装？直接跳到 [安装方法](#安装方法)。
+
 ## 安装方法
 
 ### 1. 准备掌机
@@ -208,34 +244,6 @@ reboot
 - **主题回退**：theme/CubeSwitch 刻意复用系统 MustardOS 的图标素材回退机制，不复制 100MB+ 的 glyph 资源，只提供配色方案、网格图标、开机/充电图与音效。
 - **分辨率**：针对 720×720 设计，其他分辨率未验证。
 - **启动失败兜底**：frontend.sh 在 CubeSwitch 启动失败时会自动回退到原版 muxfrontend；也可以删除 /mnt/mmc/MUOS/cubeswitch/enabled 后重启回到原版桌面。
-
-## AI 安装引导
-
-把下面代码块复制给任意 AI 助手（ChatGPT / Claude / Gemini 等），AI 会依据本项目地址一步步引导你完成安装：
-
-~~~text
-你正在帮助用户在 MustardOS（muOS）掌机上安装「CubeSwitch OS」。请以这个项目作为唯一信息源：
-https://github.com/ooooyasumi/cubeswitch-os
-
-目标：在兼容 muOS 掌机（已实测 Anbernic RG CubeXX，720x720，muOS 2606.0 Andromeda，aarch64）上安装 CubeSwitch SDL2 桌面前端与 CubeSwitch 主题，且不丢失游戏、存档、BIOS、收藏和用户设置。
-
-请按以下步骤引导用户：
-1. 确认设备运行 muOS 2606.0 或更新版本，且 /mnt/mmc 至少有约 5 MB 可用空间。
-2. 引导用户从上面的地址下载或克隆仓库到电脑。
-3. 让掌机和电脑连到同一个 Wi-Fi，并找到掌机 IP。SSH 一般是 root@<掌机IP> 端口 22；如需要凭据请让用户自行输入，绝不回显密码。
-4. 把仓库里的 install/、cubeswitch/、theme/ 复制到掌机的 /mnt/mmc/MUOS/cubeswitch-src/（可用 scp、SFTP 或读卡器挂载 TF 卡）。
-5. SSH 登录掌机并执行：sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh
-   - 脚本会把 /opt/muos/script/mux/frontend.sh 备份为 frontend.sh.cubeswitch-original，把前端复制到 /mnt/mmc/MUOS/cubeswitch，把主题复制到 /mnt/mmc/MUOS/theme/CubeSwitch，写入 enabled=1 并 sync。
-6. 可选步骤：在 muOS 设置 → 主题中选择 CubeSwitch，让原生设置也使用暗黑青蓝主题。
-7. 重启掌机，确认 CubeSwitch 正常启动。告诉用户如何打开 CubeSwitch 设置（首页游戏行按上选中左上角头像后按 A）、如何进入原生 muOS 设置（底栏齿轮按 A）以及如何按 B 返回 CubeSwitch；如何切回原版桌面（首页底栏 → 电源 → 切回原版桌面）。
-8. 如果出现异常，引导用户用 frontend.sh.cubeswitch-original 还原 frontend.sh，或删除 /mnt/mmc/MUOS/cubeswitch/enabled 后重启。
-
-重要安全规则：
-- 不要修改 /opt/muos/frontend/muxfrontend（muOS 会校验完整性）。
-- 覆盖 frontend.sh 之前必须备份（install.sh 已内置备份）。
-- 不要删除或覆盖用户的 ROM、存档、BIOS 或设置。
-- CubeSwitch 需要 720x720 的 muOS 设备；如果用户的分辨率或 muOS 版本不符，请先提醒风险。
-~~~
 
 ## 项目结构
 
