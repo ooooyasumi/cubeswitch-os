@@ -16,6 +16,8 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
   <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="License" />
 </p>
 
+<p><a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest/download/CubeSwitch-v0.1.0.zip">Download (v0.1.0)</a> &nbsp;·&nbsp; <a href="https://github.com/ooooyasumi/cubeswitch-os/releases">Releases</a></p>
+
 <p>
   <strong>English</strong>
   &nbsp;|&nbsp;
