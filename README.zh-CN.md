@@ -16,7 +16,7 @@
   <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="License" />
 </p>
 
-<p><a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest/download/CubeSwitch-v0.1.0.zip">直接下载 (v0.1.0)</a> &nbsp;·&nbsp; <a href="https://github.com/ooooyasumi/cubeswitch-os/releases">Releases</a></p>
+<p><a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest">直接下载 (v0.1.0)</a> &nbsp;·&nbsp; <a href="https://github.com/ooooyasumi/cubeswitch-os/releases">Releases</a></p>
 
 <p>
   <a href="./README.md">English</a>
