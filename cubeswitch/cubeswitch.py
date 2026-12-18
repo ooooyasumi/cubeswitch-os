@@ -2499,7 +2499,7 @@ class CubeSwitchApp(SettingsPanel):
         if game["id"] in self.favorites and self.badge:
             sb = self.tex_icons.get(self._icon_path("ui_star_badge.png"))
             if sb:
-                bs = 26 if h >= 200 else 22
+                bs = 38 if h >= 200 else 30
                 r = SDL_Rect(int(x + w - bs - 6), int(y + 6), bs, bs)
                 SDL.SDL_RenderCopy(self.ren, sb[0], None, ctypes.byref(r))
 
@@ -2705,8 +2705,23 @@ class CubeSwitchApp(SettingsPanel):
                 fill_rect(self.ren, list_x, ry + 5, 4, row_hi - 10, col)
                 draw_rect(self.ren, list_x, ry, list_w, row_hi, col, thick=2)
             tcol = COL_CYAN if is_sel else COL_TEXT
+            title_w = list_w - 28
+            if game["id"] in self.favorites and self.badge:
+                # Reserve a right-hand slot for the favourite star so the title
+                # never runs underneath it in the list view.
+                star_sz = 20
+                star_x = list_x + list_w - star_sz - 8
+                star_y = ry + (row_hi - star_sz) // 2
+                sb = self.tex_icons.get(self._icon_path("ui_star_badge.png"))
+                if sb:
+                    sr = SDL_Rect(int(star_x), int(star_y), star_sz, star_sz)
+                    SDL.SDL_RenderCopy(self.ren, sb[0], None, ctypes.byref(sr))
+                else:
+                    self.text.draw("★", star_x + star_sz // 2, ry + row_hi // 2, 17, COL_GOLD,
+                                   align="center", valign="center")
+                title_w -= star_sz + 10
             self._draw_game_title(game, list_x + 16, ry + row_hi // 2, 19, tcol,
-                                  align="left", valign="center", max_w=list_w - 28)
+                                  align="left", valign="center", max_w=title_w)
         SDL.SDL_RenderSetClipRect(self.ren, None)
 
         if max_y > 0:

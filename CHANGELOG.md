@@ -15,6 +15,7 @@ All notable changes to **CubeSwitch OS** are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- Favourite badge is now a plain gold five-pointed star (no blue ring); the star on cover corners is larger, and favourited games show a star on the right side of the All Software list.
 - Game launches now strictly follow the muOS "Save State Launch" setting (`visual/launch_swap`, the "启动项" option): short-press A vs hold A is detected with the native `repeat_delay` threshold, and `/tmp/ra_no_load` is set from the same 4-entry `launch_flag` table as the native frontend so Pickles passes `--fresh` and RetroArch disables `savestate_auto_load` only when the setting says not to load the save state.
 
 ---
