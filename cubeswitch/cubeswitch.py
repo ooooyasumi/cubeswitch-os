@@ -301,6 +301,47 @@ def lerp(a, b, t):
     return a + (b - a) * t
 
 
+# muOS "Save State Launch" (visual/launch_swap) values and native launch_flag table.
+# Values mirror muxshare.c: 0=Press A, 1=Hold A, 2=Load State (always), 3=Start Fresh (always).
+MANUAL_RA_LOAD = "/tmp/ra_no_load"
+
+
+def read_launch_swap():
+    try:
+        with open("/opt/muos/config/visual/launch_swap", "r", encoding="utf-8") as f:
+            raw = f.readline(16).strip()
+        mode = int(raw)
+    except (OSError, ValueError):
+        return 0
+    return mode if 0 <= mode <= 3 else 0
+
+
+def launch_flag(mode, held):
+    """Return 1 when the launch should skip loading the save state."""
+    if mode < 0 or mode > 3:
+        mode = 0
+    # Rows are in native launch[mode][held ? 0 : 1] order.
+    return (
+        (1, 0),  # 0 Press A: short press loads, hold skips auto-load
+        (0, 1),  # 1 Hold A: short press skips auto-load, hold loads
+        (0, 0),  # 2 Load State: always loads
+        (1, 1),  # 3 Start Fresh: always skips auto-load
+    )[mode][0 if held else 1]
+
+
+def write_ra_no_load(skip_load):
+    """Create/remove /tmp/ra_no_load so Pickles passes --fresh and RetroArch skips auto-load."""
+    try:
+        if skip_load:
+            with open(MANUAL_RA_LOAD, "w", encoding="utf-8") as f:
+                f.write("1")
+        else:
+            if os.path.exists(MANUAL_RA_LOAD):
+                os.remove(MANUAL_RA_LOAD)
+    except OSError:
+        pass
+
+
 def read_battery():
     for p in ("/sys/class/power_supply/axp2202-battery/capacity",
               "/sys/class/power_supply/battery/capacity",
@@ -1018,6 +1059,14 @@ class CubeSwitchApp(SettingsPanel):
         self.hold_next_t = 0.0
         self.hold_can_bump = True
 
+        # Launch-A hold tracking (visual/launch_swap): A triggers game launches on
+        # press/release/hold depending on the muOS setting, so it is not routed
+        # through handle_action("A") directly while a game tile is focused.
+        self.launch_a_down = False
+        self.launch_a_t = 0.0
+        self.launch_a_fired = False
+        self.launch_a_game = None
+
         self._init_sdl()
         self._load_startup()
         self._load_filter_memory()
@@ -1639,7 +1688,68 @@ class CubeSwitchApp(SettingsPanel):
         self._save_filter_memory()
         self._write_home_cache()
 
-    def _launch_game(self, game):
+    def _launch_target_game(self):
+        """Return the game that pressing A would launch right now, if any."""
+        if self.view == "home":
+            if self.home_zone != "games" or not self.home_tiles:
+                return None
+            if not (0 <= self.home_idx < len(self.home_tiles)):
+                return None
+            tile = self.home_tiles[self.home_idx]
+            return tile.get("game") if tile.get("type") == "game" else None
+        if self.view == "library":
+            if not self.lib_rows:
+                return None
+            try:
+                return self.lib_rows[self.lib_row][self.lib_col]["game"]
+            except (IndexError, KeyError, TypeError):
+                return None
+        return None
+
+    def _a_press(self, game):
+        if self.launch_a_down:
+            return
+        self.launch_a_down = True
+        self.launch_a_t = time.monotonic()
+        self.launch_a_fired = False
+        self.launch_a_game = game
+
+    def _a_tick(self):
+        if not self.launch_a_down or self.launch_a_fired:
+            return False
+        if self.quick_open:
+            self.launch_a_down = False
+            self.launch_a_game = None
+            return False
+        if time.monotonic() - self.launch_a_t < self.key_delay:
+            return False
+        game = self.launch_a_game
+        self.launch_a_fired = True
+        self.launch_a_down = False
+        self.launch_a_game = None
+        if game is not None:
+            self._launch_game(game, held=True)
+            return True
+        return False
+
+    def _a_release(self):
+        if not self.launch_a_down:
+            return
+        game = self.launch_a_game
+        fired = self.launch_a_fired
+        elapsed = time.monotonic() - self.launch_a_t
+        self.launch_a_down = False
+        self.launch_a_fired = False
+        self.launch_a_game = None
+        if fired or game is None:
+            return
+        # A release can arrive in the same poll cycle before _a_tick; classify it
+        # by how long A was actually held so a hold is never treated as a tap.
+        self._launch_game(game, held=elapsed >= self.key_delay)
+
+    def _launch_game(self, game, held=False):
+        skip_load = launch_flag(read_launch_swap(), held)
+        write_ra_no_load(bool(skip_load))
         self._save_filter_memory()
         self.play_sfx("launch")
         SDL.SDL_Delay(140)
@@ -1673,6 +1783,11 @@ class CubeSwitchApp(SettingsPanel):
         now = time.monotonic()
         self._active_until = max(self._active_until, now + 0.9)
         self._needs_draw = True
+        if act == "A" and not self.quick_open and self.view in ("home", "library"):
+            game = self._launch_target_game()
+            if game is not None:
+                self._a_press(game)
+                return
         if act == "MENU" and self.view == "home":
             self._close_quick() if self.quick_open else self._open_quick()
             return
@@ -1730,6 +1845,7 @@ class CubeSwitchApp(SettingsPanel):
                 else:
                     self.play_sfx("confirm")
                     self._open_library()
+            # (game launches are routed through _a_press/_a_release/_a_tick)
             elif act == "X" and self.home_tiles:
                 tile = self.home_tiles[self.home_idx]
                 if tile["type"] == "game":
@@ -2087,6 +2203,7 @@ class CubeSwitchApp(SettingsPanel):
                 elif k in (109, 77):      self.handle_action("MENU")
             elif t == SDL_KEYUP:
                 k = ev.key.keysym.sym
+                if k in (13, 32, 97):  self._a_release()
                 if k == 1073741904:   self._stop_hold("LEFT")
                 elif k == 1073741903: self._stop_hold("RIGHT")
                 elif k == 1073741906: self._stop_hold("UP")
@@ -2110,6 +2227,7 @@ class CubeSwitchApp(SettingsPanel):
                 elif b == 14: self._start_hold("RIGHT")
             elif t == SDL_CONTROLLERBUTTONUP:
                 b = ev.cbutton.button
+                if b == 0:    self._a_release()
                 if b == 9:    self._stop_hold("L1")
                 elif b == 10: self._stop_hold("R1")
                 elif b == 11: self._stop_hold("UP")
@@ -2161,6 +2279,7 @@ class CubeSwitchApp(SettingsPanel):
                 elif b in (10, 12): self.handle_action("MENU")
             elif t == SDL_JOYBUTTONUP and not self.controllers:
                 b = ev.jbutton.button
+                if b == 0: self._a_release()
                 if b == 4: self._stop_hold("L1")
                 elif b == 5: self._stop_hold("R1")
 
@@ -2171,6 +2290,8 @@ class CubeSwitchApp(SettingsPanel):
                 self.handle_action(self.held_act)
                 self.hold_next_t = now + clamp(self.key_repeat, 0.025, 0.5)
                 had_event = True
+        if self._a_tick():
+            had_event = True
         return had_event
 
     # -------------------- Rendering --------------------
@@ -3053,7 +3174,7 @@ class CubeSwitchApp(SettingsPanel):
             self.text.draw(title, mx + 44, iy + 28, 22, COL_CYAN if is_sel else COL_TEXT, valign="center")
 
     def _continuous_ui(self, now):
-        if self.held_act is not None:
+        if self.held_act is not None or self.launch_a_down:
             return True
         if now < self._active_until:
             return True

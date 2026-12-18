@@ -12,7 +12,15 @@ All notable changes to **CubeSwitch OS** are documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- Game launches now strictly follow the muOS "Save State Launch" setting (`visual/launch_swap`, the "启动项" option): short-press A vs hold A is detected with the native `repeat_delay` threshold, and `/tmp/ra_no_load` is set from the same 4-entry `launch_flag` table as the native frontend so Pickles passes `--fresh` and RetroArch disables `savestate_auto_load` only when the setting says not to load the save state.
+
+---
+
 ## [0.1.0] - 2026-12-17
+
 
 ### Added
 - Initial public release of CubeSwitch OS: a Switch-style 720×720 SDL2 frontend for MustardOS (muOS 2606.0+).

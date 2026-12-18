@@ -12,7 +12,15 @@
 
 ---
 
+## [未发布]
+
+### 修复
+- 启动游戏现在严格遵循 muOS 的「存档状态启动 / 启动项」设置（`visual/launch_swap`）：按原生 `repeat_delay` 阈值区分短按 A 与长按 A，并照搬原生前端相同的 `launch_flag` 映射表写入或移除 `/tmp/ra_no_load`，使 Pickles 仅在设置要求不加载存档时传入 `--fresh`、RetroArch 仅在此时关闭 `savestate_auto_load`。
+
+---
+
 ## [0.1.0] - 2026-12-17
+
 
 ### 新增
 - CubeSwitch OS 首个公开版本：面向 MustardOS（muOS 2606.0+）的 Switch 风格 720×720 SDL2 前端。
