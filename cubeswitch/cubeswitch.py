@@ -1010,6 +1010,35 @@ def draw_switch_focus_circle(ren, cx, cy, rad, t, ring_tex_item=None):
 def _cover_due(queue, now):
     return bool(queue) and queue[0] <= now
 
+
+def write_json_durable(path, data, indent=None):
+    """Write JSON atomically and flush it to the SD card.
+
+    A bare tmp + os.replace can still leave a 0-byte file on ext4 after a
+    sudden power cut (pressing the reset button while state.json was being
+    saved emptied it), so fsync the file before the rename and the directory
+    afterwards.
+    """
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=indent)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, path)
+    try:
+        folder = os.path.dirname(os.path.abspath(path))
+        dfd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
 # ============================================================
 # 4. Main CubeSwitch OS Application
 # ============================================================
@@ -1494,10 +1523,7 @@ class CubeSwitchApp(SettingsPanel):
                         seen.add(gid)
             else:
                 records = list(self.games)
-            tmp = self.home_cache_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"systems": self.systems, "games": records}, f, ensure_ascii=False)
-            os.replace(tmp, self.home_cache_path)
+            write_json_durable(self.home_cache_path, {"systems": self.systems, "games": records})
         except OSError:
             pass
 
@@ -1544,10 +1570,7 @@ class CubeSwitchApp(SettingsPanel):
             "avatar": self.avatar,
             "accent": self.accent,
         }
-        tmp = self.state_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(st, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.state_path)
+        write_json_durable(self.state_path, st, indent=2)
 
     def _current_lib_gid(self):
         if not self.lib_rows:
@@ -1643,10 +1666,7 @@ class CubeSwitchApp(SettingsPanel):
             folder = os.path.dirname(FILTER_MEMORY_PATH)
             if folder:
                 os.makedirs(folder, exist_ok=True)
-            tmp = FILTER_MEMORY_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, FILTER_MEMORY_PATH)
+            write_json_durable(FILTER_MEMORY_PATH, data)
         except OSError:
             pass
 
@@ -2540,10 +2560,7 @@ class CubeSwitchApp(SettingsPanel):
             return
         p = os.path.join(DATA_DIR, "album_meta.json")
         try:
-            tmp = p + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._album_meta, f, ensure_ascii=False)
-            os.replace(tmp, p)
+            write_json_durable(p, self._album_meta)
         except OSError:
             pass
 

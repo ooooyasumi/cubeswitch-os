@@ -12,6 +12,13 @@ All notable changes to **CubeSwitch OS** are documented in this file.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- After an abrupt power cut (hardware reset button) `state.json` could end up as a 0-byte file, losing favourites, recent games and CubeSwitch settings. State, home cache, filter memory and album metadata writes now fsync the temp file and its directory before replacing the target.
+
+---
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
