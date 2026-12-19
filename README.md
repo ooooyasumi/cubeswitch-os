@@ -12,11 +12,11 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
   <img src="https://img.shields.io/badge/Device-Anbernic%20RG%20CubeXX%20(H700)-6E63D6?style=flat-square" alt="Device" />
   <img src="https://img.shields.io/badge/Display-720x720-333333?style=flat-square" alt="Display" />
   <img src="https://img.shields.io/badge/Language-Python%203%20%2B%20SDL2-3776AB?style=flat-square&logo=python&logoColor=white" alt="Language" />
-  <a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.0-6E63D6?style=flat-square" alt="Release" /></a>
+  <a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest"><img src="https://img.shields.io/badge/Release-v0.2.0-6E63D6?style=flat-square" alt="Release" /></a>
   <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="License" />
 </p>
 
-<p><a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest">Download (v0.1.0)</a> &nbsp;·&nbsp; <a href="https://github.com/ooooyasumi/cubeswitch-os/releases">Releases</a></p>
+<p><a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest">Download (v0.2.0)</a> &nbsp;·&nbsp; <a href="https://github.com/ooooyasumi/cubeswitch-os/releases">Releases</a></p>
 
 <p>
   <strong>English</strong>
@@ -96,6 +96,18 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
       <sub>Native muOS muxconfig (real system settings, not a CubeSwitch screen) skinned with the bundled CubeSwitch theme; press B to return to CubeSwitch</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/album-grid.png" alt="Album grid" width="420" />
+      <br />
+      <sub>Album — system screenshots and user media collected automatically, game filter row on top, image/video thumbnail grid (L1/R1 page)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/album-delete.png" alt="Album batch delete confirmation" width="420" />
+      <br />
+      <sub>Album deletion — X deletes one file after confirmation; SELECT multi-select then X deletes the selection after confirmation</sub>
+    </td>
+  </tr>
 </table>
 
 ## Features
@@ -104,6 +116,8 @@ Built for Anbernic RG CubeXX-class handhelds running **muOS 2606.0 (Andromeda)**
 - **Fast native SDL2 frontend** — written in Python 3 using ctypes bindings to SDL2, SDL2_image, SDL2_ttf and SDL2_mixer; no heavy runtime dependencies.
 - **Instant game launching via muOS Pickles** — launches any ROM through muOS's own loader (`core.cfg`), so existing cores, overlays, shaders and saves keep working.
 - **All Games library with 4 zoom levels** — list + preview, dense grid, 3-column grid, and horizontal cover strip (L2/R2 to switch). Supports favourites (X), filter/sort drawer (Y), and debounced state persistence.
+- **Album** — automatically collects system screenshots from `/mnt/mmc/MUOS/screenshot/` and user media from `/mnt/mmc/MUOS/album/` (plus `video` / `videos` / `pictures`): screenshots are attributed to games by capture time, a circular game filter row (All / each game / Other) sits on top, Y opens the media-type drawer, and L1/R1 turn whole pages. The image viewer supports Left/Right switching, A/X info and L2/R2 zoom; videos play fullscreen on loop through the system `mpv` (A pause, B exit, Left/Right ±5 s, L1/R1 ±10 s, X/Y mute). Deletion: X confirms and deletes one file; SELECT enters multi-select, A toggles, X deletes the selection after confirmation, and deletion removes metadata, cached thumbnails and texture cache entries.
+- **Automatic library refresh** — every 30 s after start and whenever the library view is opened, a lightweight mtime probe checks the ROM/cover directories; only when they changed does a debounced background rescan run in a child process (never blocking rendering), then the home screen and list refresh while keeping the current selection, with a footer banner "正在扫描新游戏…" / "已更新：N 个游戏". `library.json` is written atomically (temp file + replace), and the manual "rescan games & covers" action remains available behind a shared mutex.
 - **Smooth high-speed browsing** — covers are decoded asynchronously on a worker thread with a cursor-centred outward priority queue (`+1, -1, +2, -2, ...`, radial in grids). Fast paging (D-pad, L1/R1) never blocks the render thread, and covers already passed are dropped from the queue. Covers are prefetched around the cursor and uploaded to GPU within a per-frame budget; text truncation uses `TTF_SizeUTF8` to avoid throwaway textures.
 - **Charging UI like Switch** — when charging, the battery fill turns bright lime-green and a slim white lightning bolt is shown to the right of the battery.
 - **CubeSwitch settings via avatar** — press Up from the home game row to focus the top-left avatar, press A to open the CubeSwitch-only settings panel (this is a separate lightweight settings panel, not muOS's native settings):
@@ -197,7 +211,7 @@ The installer will:
 The installer does not force a theme change. To use the bundled dark cyan theme in muOS native menus, open **muOS Settings -> Theme** and select **CubeSwitch** (or set the active theme file `/opt/muos/config/theme/active` to `CubeSwitch` on the device). Keep muOS's usual Chinese font setting for correct CJK rendering.
 
 ### 5. Reboot and enjoy
-Reboot the handheld (`reboot`). The patched `frontend.sh` launches CubeSwitch on the `launcher` action. On first run CubeSwitch scans `/mnt/mmc/ROMS` and builds `/mnt/mmc/MUOS/cubeswitch/library.json` — this usually takes < 1 second for large libraries.
+Reboot the handheld (`reboot`). The patched `frontend.sh` launches CubeSwitch on the `launcher` action. On first run CubeSwitch scans `/mnt/mmc/ROMS` and builds `/mnt/mmc/MUOS/cubeswitch/library.json` (a large 4000+ game library may take about a minute for the first full scan). Afterwards just copy new ROMs to the top level of `ROMS/<SYSTEM>/`: the frontend detects the change within ~30 s and refreshes the list in the background; the manual "rescan games & covers" action in CubeSwitch Settings still works too.
 
 ## How to Use
 
@@ -205,10 +219,11 @@ Reboot the handheld (`reboot`). The patched `frontend.sh` launches CubeSwitch on
 | Input | Action |
 |---|---|
 | D-Pad / Left Stick | Move between tiles / rows / items (hold for auto-repeat) |
-| A | Launch game / confirm / open CubeSwitch Settings (when avatar is focused) |
+| A | Launch game / confirm / open CubeSwitch Settings (when avatar is focused); in the album: view, play or tick |
 | B | Back / cancel / return to CubeSwitch from muOS native settings |
-| X | Toggle favourite in library and home |
-| Y | Open filter & sort drawer |
+| X | Toggle favourite in library and home; in the album: delete the focused file or the selected files |
+| Y | Open filter & sort drawer; in the album: open the media-type drawer |
+| SELECT | Enter / leave multi-select mode in the album (A toggles, X deletes the selection) |
 | L1 / R1 | Page up/down in library (also Left/Right in list, Up/Down in carousel) |
 | L2 / R2 | Zoom library layout |
 | M / Menu | Open Quick Menu (volume, brightness, sleep, reboot, shutdown) |
@@ -224,6 +239,12 @@ Reboot the handheld (`reboot`). The patched `frontend.sh` launches CubeSwitch on
 ### Switching back to the original muOS launcher
 - From Home bottom bar, select **电源 → 切回原版桌面**. This removes `/mnt/mmc/MUOS/cubeswitch/enabled` and exits to the original muOS launcher.
 - To re-enable CubeSwitch later, run `printf '1' > /mnt/mmc/MUOS/cubeswitch/enabled` (or use the **CubeSwitch** desktop entry added in the Applications menu) and reboot.
+
+### Album
+- Open it from the album icon in the Home bottom bar. It automatically collects system screenshots (`/mnt/mmc/MUOS/screenshot/`) and user media (`/mnt/mmc/MUOS/album/`, plus `video` / `videos` / `pictures`).
+- Game filter row: press **Up** to focus it, then Left/Right or L1/R1 to pick a game ("All", "Other" or a specific game); press **Y** to open the media-type filter (All / Images / Videos) and **A** to apply.
+- In the grid, **A** views an image or plays a video; **L1/R1** turn whole pages; **X** deletes the focused file (with confirmation); **SELECT** enters multi-select mode where **A** ticks / unticks, **X** deletes the selection (with confirmation), and **B** or **SELECT** exits.
+- Image viewer: Left/Right switches images, **A/X** toggles the info overlay, **L2/R2** zooms; video playback: **A** pause, **B** exit, Left/Right ±5 s, L1/R1 ±10 s, X/Y mute.
 
 ## Uninstall / Restore
 ```sh
@@ -259,7 +280,8 @@ reboot
 │   ├── cubeswitch.py          # SDL2 Switch-style frontend (UI, input, async cover cache)
 │   ├── settings_panel.py      # CubeSwitch-only settings panel (avatar menu)
 │   ├── indexer.py             # Fast ROM/cover indexer
-│   ├── launch_cubeswitch.sh   # Launcher hook: starts cubeswitch, handles LAUNCH/ACTION/APP/POWER
+│   ├── launch_cubeswitch.sh   # Launcher hook: starts cubeswitch, handles LAUNCH/ACTION/APP/MEDIA/POWER
+│   ├── album_mpv_input.py     # Album video: forwards gamepad input to the mpv IPC socket
 │   ├── assets/
 │   │   ├── icons/             # UI icons & system placeholders (default avatar included)
 │   │   └── sounds/            # Tactile UI sounds
@@ -270,7 +292,7 @@ reboot
 │   ├── frontend.sh.cubeswitch # Patched /opt/muos/script/mux/frontend.sh
 │   └── cubeswitch-logo.png    # Project icon
 ├── docs/screenshots/          # Real device screenshots (720x720)
-├── VERSION                    # 0.1.0
+├── VERSION                    # 0.2.0
 ├── CHANGELOG.md / CHANGELOG.zh-CN.md
 └── README.md / README.zh-CN.md
 ```
@@ -280,7 +302,7 @@ reboot
 CubeSwitch is pure Python 3 + ctypes and needs no build step. Syntax check:
 
 ```sh
-python3 -m py_compile cubeswitch/cubeswitch.py cubeswitch/settings_panel.py cubeswitch/indexer.py
+python3 -m py_compile cubeswitch/cubeswitch.py cubeswitch/settings_panel.py cubeswitch/indexer.py cubeswitch/album_mpv_input.py
 sh -n cubeswitch/launch_cubeswitch.sh
 sh -n install/frontend.sh.cubeswitch
 ```

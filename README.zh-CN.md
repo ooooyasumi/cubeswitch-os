@@ -12,11 +12,11 @@
   <img src="https://img.shields.io/badge/Device-Anbernic%20RG%20CubeXX%20(H700)-6E63D6?style=flat-square" alt="Device" />
   <img src="https://img.shields.io/badge/Display-720x720-333333?style=flat-square" alt="Display" />
   <img src="https://img.shields.io/badge/Language-Python%203%20%2B%20SDL2-3776AB?style=flat-square&logo=python&logoColor=white" alt="Language" />
-  <a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1.0-6E63D6?style=flat-square" alt="Release" /></a>
+  <a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest"><img src="https://img.shields.io/badge/Release-v0.2.0-6E63D6?style=flat-square" alt="Release" /></a>
   <img src="https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square" alt="License" />
 </p>
 
-<p><a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest">直接下载 (v0.1.0)</a> &nbsp;·&nbsp; <a href="https://github.com/ooooyasumi/cubeswitch-os/releases">Releases</a></p>
+<p><a href="https://github.com/ooooyasumi/cubeswitch-os/releases/latest">直接下载 (v0.2.0)</a> &nbsp;·&nbsp; <a href="https://github.com/ooooyasumi/cubeswitch-os/releases">Releases</a></p>
 
 <p>
   <a href="./README.md">English</a>
@@ -96,6 +96,18 @@
       <sub>原生 muOS 系统设置（muxconfig，不是 CubeSwitch 页面），套用 CubeSwitch 主题；按 B 返回 CubeSwitch</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/album-grid.png" alt="相册网格" width="420" />
+      <br />
+      <sub>相册 — 自动收录系统截图与用户媒体，顶部分游戏筛选，图片/视频缩略图网格（L1/R1 翻页）</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/screenshots/album-delete.png" alt="相册批量删除确认" width="420" />
+      <br />
+      <sub>相册删除 — X 单删确认框；SELECT 多选后用 X 批量删除并确认</sub>
+    </td>
+  </tr>
 </table>
 
 ## 特性
@@ -104,6 +116,8 @@
 - **轻量原生 SDL2 前端** — 使用 Python 3 与 ctypes 调用 SDL2、SDL2_image、SDL2_ttf、SDL2_mixer，无需额外运行时依赖。
 - **通过 muOS Pickles 启动游戏** — 通过 muOS 自带的加载器（core.cfg）启动任意 ROM，原有核心、遮罩、着色器、存档全部继续可用。
 - **全部游戏四种缩放布局** — 列表+预览、小网格、三列网格、单个游戏横排（L2/R2 切换），支持收藏（X）、筛选排序抽屉（Y），筛选记忆延迟落盘。
+- **相册** — 自动收录 `/mnt/mmc/MUOS/screenshot/` 系统截图与 `/mnt/mmc/MUOS/album/` 图片/视频（另含 `video`/`videos`/`pictures`）：按截图时间归属到游戏，顶部圆形游戏筛选条（含「全部」「其他」），Y 打开类型筛选抽屉，L1/R1 整页翻页。图片查看器支持左右切图、A/X 切换信息与 L2/R2 缩放；视频调用系统 `mpv` 全屏循环播放（A 暂停、B 退出、左右 ±5 秒、L1/R1 ±10 秒、X/Y 静音）。相册支持删除：X 单删确认，SELECT 进入多选后 A 勾选、X 批量删除确认，删除会同时清理元数据、缓存缩略图与纹理缓存。
+- **游戏库自动刷新** — 启动后每 30 秒及每次进入「全部游戏」时轻量探测 ROM/封面目录 mtime；仅当目录有变化时才防抖后启动后台子进程重扫（不阻塞渲染），完成后自动刷新首页与列表并保留当前选中的游戏，底栏提示「正在扫描新游戏…」/「已更新：N 个游戏」。`library.json` 采用临时文件 + 原子替换写入；手动「重新扫描游戏与封面」保留并与自动扫描互斥。
 - **高速翻页不卡顿** — 封面由后台线程异步解码，优先级队列按「从当前光标向四周展开」的顺序调度（横排为 ±1、±2…，网格为径向距离排序）。快速翻页时主渲染线程绝不被图片解码阻塞，滑出光标范围的旧封面请求会自动丢弃；同时围绕光标做封面预取，每帧按预算上传 GPU 纹理；标题截断测量改用 TTF_SizeUTF8，避免反复生成丢弃文字纹理。
 - **Switch 同款充电显示** — 充电时电池填充变为亮草绿色（#5EF718），电池右侧显示细长白色小闪电，与 Switch UI 一致。
 - **左上角头像进入 CubeSwitch 设置** — 首页游戏行按上聚焦左上角头像，按 A 打开 CubeSwitch 精简设置面板（这是 CubeSwitch 自己的轻量设置，不是 muOS 原生设置）：
@@ -194,7 +208,7 @@ sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh
 安装脚本不会擅自改当前主题。需要原生设置也呈现暗黑青蓝风格时：打开 **muOS 设置 → 主题 → 选择 CubeSwitch**（或把设备上的 /opt/muos/config/theme/active 改为 CubeSwitch）。中文显示请保留 muOS 原有中文字体设置。
 
 ### 5. 重启
-执行 reboot，重启后 frontend.sh 会在 launcher 动作下自动进入 CubeSwitch。首次启动会扫描 /mnt/mmc/ROMS 生成 /mnt/mmc/MUOS/cubeswitch/library.json，大游戏库通常也在 1 秒内完成。
+执行 reboot，重启后 frontend.sh 会在 launcher 动作下自动进入 CubeSwitch。首次启动会扫描 /mnt/mmc/ROMS 生成 /mnt/mmc/MUOS/cubeswitch/library.json（4000+ 游戏的大库首次全量扫描可能约 1 分钟）。之后把新 ROM 放到 ROMS/<SYSTEM>/ 顶层即可，前端会在约 30 秒内自动检测变化并在后台刷新游戏列表；也可以在 CubeSwitch 设置里手动「重新扫描游戏与封面」。
 
 ## 使用方法
 
@@ -202,10 +216,11 @@ sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh
 | 按键 | 功能 |
 |---|---|
 | 方向键 / 左摇杆 | 切换光标（支持长按连发） |
-| A | 开始游戏 / 确认 / 聚焦头像时打开 CubeSwitch 设置 |
+| A | 开始游戏 / 确认 / 聚焦头像时打开 CubeSwitch 设置（相册中查看图片、播放视频或勾选） |
 | B | 返回 / 取消 / 从原生设置返回 CubeSwitch |
-| X | 收藏/取消收藏 |
-| Y | 打开筛选与排序抽屉 |
+| X | 收藏/取消收藏（相册中删除当前文件；多选时删除所选） |
+| Y | 打开筛选与排序抽屉（相册中打开类型筛选） |
+| SELECT | 相册中进入/退出多选模式（A 勾选、X 删除所选） |
 | L1 / R1 | 全部游戏中翻页（列表为上下翻页，横排为左右翻页） |
 | L2 / R2 | 切换游戏库缩放布局 |
 | M / Menu | 快捷菜单（音量、亮度、休眠、重启、关机） |
@@ -221,6 +236,12 @@ sh /mnt/mmc/MUOS/cubeswitch-src/install/install.sh
 ### 切回原版桌面
 - 首页底栏选择 **电源 → 切回原版桌面**，会移除 enabled 标记并回到 muOS 原版桌面。
 - 想重新启用，执行 printf '1' > /mnt/mmc/MUOS/cubeswitch/enabled（或从 Applications 里的 CubeSwitch 桌面入口返回）并重启。
+
+### 相册
+- 首页底栏选择相册图标进入。相册自动收录系统截图（`/mnt/mmc/MUOS/screenshot/`）与用户媒体（`/mnt/mmc/MUOS/album/`，以及 `video`/`videos`/`pictures`）。
+- 顶行圆形游戏筛选条：按 **上** 聚焦后用左右 / L1R1 切换游戏（「全部」「其他」或具体游戏）；按 **Y** 打开类型筛选（全部 / 图片 / 视频），按 **A** 确定。
+- 网格中按 **A** 查看图片或播放视频；**L1/R1** 整页翻页；**X** 删除当前文件（弹出确认框）；**SELECT** 进入多选模式，**A** 勾选 / 取消，**X** 删除所选（弹出确认框），**B** 或 **SELECT** 退出多选。
+- 图片查看器：左右切图，**A/X** 显示或隐藏信息，**L2/R2** 缩放；视频全屏播放：**A** 暂停，**B** 退出，左右 ±5 秒，L1/R1 ±10 秒，X/Y 静音。
 
 ## 卸载与恢复
 ~~~sh
@@ -253,7 +274,8 @@ reboot
 │   ├── cubeswitch.py          # SDL2 Switch 风格前端（界面、输入、异步封面缓存）
 │   ├── settings_panel.py      # CubeSwitch 精简设置面板（头像菜单）
 │   ├── indexer.py             # 快速 ROM/封面索引器
-│   ├── launch_cubeswitch.sh   # 启动钩子：拉起 cubeswitch 并处理 LAUNCH/ACTION/APP/POWER
+│   ├── launch_cubeswitch.sh   # 启动钩子：拉起 cubeswitch 并处理 LAUNCH/ACTION/APP/MEDIA/POWER
+│   ├── album_mpv_input.py     # 相册视频：把手柄输入转发到 mpv IPC
 │   ├── assets/
 │   │   ├── icons/             # 界面图标与主机占位图（含默认头像）
 │   │   └── sounds/            # 按键音效
@@ -264,7 +286,7 @@ reboot
 │   ├── frontend.sh.cubeswitch # 修改后的 /opt/muos/script/mux/frontend.sh
 │   └── cubeswitch-logo.png    # 项目图标
 ├── docs/screenshots/          # 真机实拍截图（720x720）
-├── VERSION                    # 0.1.0
+├── VERSION                    # 0.2.0
 ├── CHANGELOG.md / CHANGELOG.zh-CN.md
 └── README.md / README.zh-CN.md
 ~~~
@@ -274,7 +296,7 @@ reboot
 CubeSwitch 使用纯 Python 3 + ctypes，无需编译。可执行语法检查：
 
 ~~~sh
-python3 -m py_compile cubeswitch/cubeswitch.py cubeswitch/settings_panel.py cubeswitch/indexer.py
+python3 -m py_compile cubeswitch/cubeswitch.py cubeswitch/settings_panel.py cubeswitch/indexer.py cubeswitch/album_mpv_input.py
 sh -n cubeswitch/launch_cubeswitch.sh
 sh -n install/frontend.sh.cubeswitch
 ~~~
