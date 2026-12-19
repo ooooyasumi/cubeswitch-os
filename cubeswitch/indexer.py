@@ -23,6 +23,52 @@ SKIP_DIRS = {
     "__macosx", ".spotlight-v100", ".trashes",
 }
 
+
+def roms_newest_mtime_ns(roms_root="/mnt/mmc/ROMS", catalogue_root="/mnt/mmc/MUOS/info/catalogue"):
+    """Newest mtime among the directories build_index() reads (cheap probe).
+
+    A directory's mtime changes when entries are added, removed or renamed, so
+    this detects new/removed ROMs and covers with a few dozen stat() calls
+    instead of a full rescan.
+    """
+    newest = 0
+
+    def bump(path):
+        nonlocal newest
+        try:
+            t = os.stat(path).st_mtime_ns
+        except OSError:
+            return
+        if t > newest:
+            newest = t
+
+    bump(roms_root)
+    try:
+        names = [e.name for e in os.scandir(roms_root)
+                 if e.is_dir() and not e.name.startswith(".")
+                 and e.name.lower() not in SKIP_DIRS]
+    except OSError:
+        names = []
+    for name in names:
+        sys_dir = os.path.join(roms_root, name)
+        bump(sys_dir)
+        bump(os.path.join(sys_dir, "Imgs"))
+        bump(os.path.join(sys_dir, "imgs"))
+        bump(os.path.join(sys_dir, "Images"))
+        if catalogue_root:
+            bump(os.path.join(catalogue_root, name, "box"))
+    return newest
+
+
+def library_is_stale(lib_path, roms_root="/mnt/mmc/ROMS",
+                     catalogue_root="/mnt/mmc/MUOS/info/catalogue"):
+    """True when any directory feeding the index changed after library.json."""
+    try:
+        lib_m = os.stat(lib_path).st_mtime_ns
+    except OSError:
+        return True
+    return roms_newest_mtime_ns(roms_root, catalogue_root) > lib_m
+
 # Preferred display order for platforms in Filter menu
 PLATFORM_ORDER = [
     "PS", "GBA", "GBC", "GB", "SFC", "FC", "MD", "NDS",
@@ -241,8 +287,15 @@ def build_index(roms_root="/mnt/mmc/ROMS", save_root="/mnt/mmc/MUOS/save/file",
     }
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as f:
+    tmp_path = out_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp_path, out_path)
 
     # Seed initial state.json if it doesn't exist yet
     if state_path and not os.path.exists(state_path):

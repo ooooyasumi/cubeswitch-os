@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """
-CubeSwitch OS — a Nintendo Switch-inspired SDL2 desktop frontend for MustardOS (muOS).
+CubeSwitch OS — 1:1 Nintendo Switch Dark Mode ("Basic Black") Native SDL2 Frontend
+for Anbernic RG CubeXX (720x720) on MustardOS (muOS 2606.0 Andromeda).
 
-Designed for 720x720 handhelds running muOS 2606.0+.
+Switch-inspired home, library, settings and application screens.
 """
 import bisect
 import ctypes
 from settings_panel import SettingsPanel
+import glob
+import hashlib
 import json
 import math
 import os
+import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -190,6 +196,8 @@ if MIX:
     MIX.Mix_LoadWAV_RW.restype = c_void_p
     MIX.Mix_PlayChannelTimed.argtypes = [c_int, c_void_p, c_int, c_int]
     MIX.Mix_PlayChannelTimed.restype = c_int
+    MIX.Mix_Playing.argtypes = [c_int]
+    MIX.Mix_Playing.restype = c_int
     MIX.Mix_VolumeChunk.argtypes = [c_void_p, c_int]
     MIX.Mix_FreeChunk.argtypes = [c_void_p]
 
@@ -232,6 +240,9 @@ COL_TEXT = (244, 244, 244)
 COL_SUBTEXT = (190, 190, 190)
 COL_CYAN = (54, 218, 238)
 COL_GOLD = (255, 208, 76)
+# Unloaded covers show a flat deep-grey card slightly lighter than COL_BG;
+# no icon, badge or text is drawn on top of it.
+COL_COVER_PLACEHOLDER = (72, 72, 72)
 
 HEADER_CY = 56
 FOOTER_Y = 646
@@ -274,7 +285,12 @@ def fit_cover(game, max_w, max_h):
     return max(1, round(h * aspect)), max(1, round(h))
 
 
+# Resolve the install dir from the module itself, not the process cwd: when a
+# same-named file shadows the package (e.g. started with cwd=/), __file__ can
+# point outside assets/ and every icon lookup would silently miss.
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if not os.path.isdir(os.path.join(BASE_DIR, "assets")):
+    BASE_DIR = os.environ.get("CUBESWITCH_DATA", BASE_DIR)
 DATA_DIR = os.environ.get("CUBESWITCH_DATA", "/mnt/mmc/MUOS/cubeswitch")
 ROMS_ROOT = os.environ.get("CUBESWITCH_ROMS", "/mnt/mmc/ROMS")
 SAVE_ROOT = os.environ.get("CUBESWITCH_SAVES", "/mnt/mmc/MUOS/save/file")
@@ -284,6 +300,28 @@ CMD_OUT = os.environ.get("CUBESWITCH_CMD", "/tmp/cubeswitch_cmd")
 FILTER_MEMORY_PATH = os.environ.get("CUBESWITCH_SESSION", "/run/muos/cubeswitch_filter_memory.json")
 FILTER_MODES = ("all", "fav", "recent", "save")
 SORT_MODES = ("default", "name", "sys")
+
+# Album: auto-ingests the muOS screenshot directory, plus user image/video folders.
+ALBUM_SCREENSHOT_DIR = os.environ.get("CUBESWITCH_SCREENSHOT", "/mnt/mmc/MUOS/screenshot")
+ALBUM_USER_DIR = os.environ.get("CUBESWITCH_ALBUM", "/mnt/mmc/MUOS/album")
+ALBUM_EXTRA_DIRS = ("/mnt/mmc/MUOS/video", "/mnt/mmc/MUOS/videos", "/mnt/mmc/MUOS/pictures")
+ALBUM_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".webp")
+ALBUM_VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".ts", ".mpg", ".mpeg", ".flv")
+ALBUM_COLS = 3
+ALBUM_TILE = 194
+ALBUM_GAP = 16
+# Native-style game filter row: circular chips above the media grid.
+ALBUM_CHIP_D = 56
+ALBUM_CHIP_GAP = 14
+ALBUM_CHIP_Y = 84
+ALBUM_TOP = 158
+ALBUM_GRID_PAD = 16
+ALBUM_BOT = 616
+ALBUM_RESUME_PATH = "/run/muos/cubeswitch_album_resume.json"
+TRACK_DIR = "/mnt/mmc/MUOS/info/track"
+# Automatic library refresh: light mtime probe period, then a background scan
+# only when ROMs/covers changed.
+ROMS_CHECK_INTERVAL = 30.0
 
 FONT_CANDIDATES = [
     "/opt/muos/share/font/internal/Chinese (Simplified)/Noto Sans SC.ttf",
@@ -512,6 +550,7 @@ class TexCache:
         self.max_items = max_items
         self.cache = {}
         self.async_decode = async_decode
+        self.last_uploaded = []
         self._lock = threading.Lock()
         self._cv = threading.Condition(self._lock)
         self._wanted = {}
@@ -663,17 +702,33 @@ class TexCache:
         if not self.async_decode:
             return 0
         uploaded = 0
+        self.last_uploaded = []
         deadline = time.monotonic() + budget_ms / 1000.0
         while uploaded < max_uploads:
             with self._lock:
                 if not self._ready:
                     break
                 path, surf = self._ready.popitem()
-            self._upload_surface(path, surf)
+            if self._upload_surface(path, surf):
+                self.last_uploaded.append(path)
             uploaded += 1
             if uploaded >= 2 and time.monotonic() >= deadline:
                 break
         return uploaded
+
+    def drop(self, path):
+        """Forget a cached texture (and pending work) for a deleted file."""
+        if not path:
+            return
+        with self._lock:
+            self._wanted.pop(path, None)
+            self._missing.discard(path)
+            surf = self._ready.pop(path, None)
+            if surf:
+                SDL.SDL_FreeSurface(surf)
+        item = self.cache.pop(path, None)
+        if item:
+            SDL.SDL_DestroyTexture(item[0])
 
     def get(self, path, sync=True, urgent=True):
         if not path:
@@ -951,6 +1006,10 @@ def draw_switch_focus_circle(ren, cx, cy, rad, t, ring_tex_item=None):
         draw_circle_ring(ren, cx, cy, rad + 5, 4, col, alpha=255)
 
 
+
+def _cover_due(queue, now):
+    return bool(queue) and queue[0] <= now
+
 # ============================================================
 # 4. Main CubeSwitch OS Application
 # ============================================================
@@ -965,6 +1024,8 @@ class CubeSwitchApp(SettingsPanel):
         self._last_clock = ""
         self._sounds_ready = False
         self._input_ready = False
+        self._cover_sfx_next = 0.0
+        self._cover_sfx_queue = []
         self._post_first_done = False
         self.sounds = {}
 
@@ -1027,6 +1088,44 @@ class CubeSwitchApp(SettingsPanel):
         self._filter_save_at = 0.0
         self._library_loaded = False
 
+        # Album state (screenshots + user images/videos)
+        self.album_items = []
+        self.album_shown = []
+        self.album_games = {}
+        self.album_idx = 0
+        self.album_cam_y = 0.0
+        self.album_kind = "all"        # all / image / video
+        self.album_game = "ALL"        # ALL / game id / "__other__"
+        self.album_zone = "grid"       # "grid" or "chips" (top game filter row)
+        self.album_chips = []          # [(value, label, count, cover_path)]
+        self.album_filter_open = False
+        self.album_filter_idx = 0
+        self.album_filter_cam_y = 0.0
+        self.album_filter_entries = []
+        self.album_viewer = False
+        self.album_viewer_zoom = 1.0
+        self.album_viewer_pan = [0.0, 0.0]
+        self.album_viewer_info = True
+        self._album_meta = None
+        self._album_lock = threading.Lock()
+        self._album_jobs = set()
+        self._album_scan_at = 0.0
+        self._album_pending = False
+        self._album_pending_result = None
+        self._album_dirty_meta = False
+        self._album_resume_path = ""
+        self.album_select_mode = False  # SELECT multi-select mode
+        self.album_marked = set()      # marked item paths in select mode
+        self.album_del_confirm = None  # {"paths": [...], "choice": 0/1}
+        self._album_tombstones = set()  # paths deleted this session
+        # Auto library refresh (light mtime probe + background rescan on change)
+        self._roms_scanning = False
+        self._roms_scan_result = None   # None or (status, total)
+        self._roms_next_check = time.monotonic() + 3.0
+        self._roms_banner = ""
+        self._roms_banner_until = 0.0
+        self._roms_index_lock = threading.Lock()
+
         # Power modal state
         self.power_idx = 0
         self.power_items = [
@@ -1038,6 +1137,7 @@ class CubeSwitchApp(SettingsPanel):
 
         self.actions = [
             ("library", "全部游戏", "ui_all_software.png"),
+            ("album", "相册", "ui_album.png"),
             ("favorites", "收藏夹", "ui_favorites.png"),
             ("apps", "应用程序", "ui_apps.png"),
             ("config", "系统设置", "ui_settings.png"),
@@ -1081,6 +1181,7 @@ class CubeSwitchApp(SettingsPanel):
                 pass
             self._migrate_library_zoom = False
         self._apply_style()
+        self._maybe_resume_album()
 
     def _open_settings(self):
         self._ensure_library_loaded()
@@ -1102,10 +1203,92 @@ class CubeSwitchApp(SettingsPanel):
         self.last_status_poll = time.monotonic()
 
     def _scan_library(self):
-        import indexer
-        indexer.build_index(roms_root=ROMS_ROOT, save_root=SAVE_ROOT,
-                            out_path=self.lib_path, state_path=self.state_path)
+        if not self._roms_index_lock.acquire(blocking=False):
+            return "游戏列表正在后台更新，请稍候"
+        try:
+            import indexer
+            indexer.build_index(roms_root=ROMS_ROOT, save_root=SAVE_ROOT,
+                                out_path=self.lib_path, state_path=self.state_path)
+        finally:
+            self._roms_index_lock.release()
         return "已重新扫描游戏与封面"
+
+    def _roms_probe_worker(self):
+        """Background: probe ROM/cover mtimes and rescan only when stale."""
+        status, total = "none", 0
+        try:
+            import indexer
+            if not indexer.library_is_stale(self.lib_path, ROMS_ROOT):
+                self._roms_scan_result = ("none", 0)
+                return
+            # Let an in-flight copy settle before scanning.
+            time.sleep(2.5)
+            if not indexer.library_is_stale(self.lib_path, ROMS_ROOT):
+                self._roms_scan_result = ("none", 0)
+                return
+            if not self._roms_index_lock.acquire(blocking=False):
+                self._roms_scan_result = ("busy", 0)
+                return
+            try:
+                # Run the indexer in a child process so its Python loops never
+                # compete with the render loop for the GIL during the scan.
+                script = (
+                    "import sys; sys.path.insert(0, %r); import indexer; "
+                    "indexer.build_index(roms_root=%r, save_root=%r, out_path=%r, state_path=%r)"
+                    % (BASE_DIR, ROMS_ROOT, SAVE_ROOT, self.lib_path, self.state_path)
+                )
+                proc = subprocess.run([sys.executable or "/usr/bin/python3", "-S", "-c", script],
+                                      timeout=300)
+                if proc.returncode == 0:
+                    status = "ok"
+                    try:
+                        with open(self.lib_path, "r", encoding="utf-8") as f:
+                            total = int(json.load(f).get("total", 0))
+                    except (OSError, ValueError, TypeError):
+                        total = 0
+                else:
+                    status = "error"
+            finally:
+                self._roms_index_lock.release()
+        except Exception:
+            status = "error"
+        self._roms_scan_result = (status, total)
+
+    def _roms_tick(self):
+        """UI thread: schedule the probe, apply a finished auto-rescan."""
+        now = time.monotonic()
+        res = self._roms_scan_result
+        if res is not None:
+            self._roms_scan_result = None
+            status, total = res
+            self._roms_scanning = False
+            if status == "ok":
+                self._load_library()
+                self._build_filter_entries()
+                self._resolve_filter_index()
+                self._rebuild_home()
+                self._rebuild_library()
+                if self.view == "settings":
+                    self._reload_sections()
+                self._roms_banner = f"已更新：{total} 个游戏" if total else "已更新游戏列表"
+                self._roms_banner_until = now + 4.0
+                self._roms_next_check = now + ROMS_CHECK_INTERVAL
+            elif status == "error":
+                self._roms_banner = "扫描游戏失败，请稍后重试"
+                self._roms_banner_until = now + 4.0
+                self._roms_next_check = now + 300.0
+            elif status == "busy":
+                self._roms_next_check = now + 10.0
+            else:
+                self._roms_next_check = now + ROMS_CHECK_INTERVAL
+            self._needs_draw = True
+            return True
+        if not self._roms_scanning and now >= self._roms_next_check:
+            self._roms_scanning = True
+            self._needs_draw = True
+            threading.Thread(target=self._roms_probe_worker, daemon=True,
+                             name="roms-probe").start()
+        return False
 
     def _init_sdl(self):
         SDL.SDL_SetHint(b"SDL_RENDER_SCALE_QUALITY", b"1")
@@ -1127,6 +1310,7 @@ class CubeSwitchApp(SettingsPanel):
         font_path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), FONT_CANDIDATES[0])
         self.tex_covers = TexCache(self.ren, max_items=240, async_decode=True)
         self.tex_icons = TexCache(self.ren, max_items=120)
+        self.tex_album = TexCache(self.ren, max_items=24, async_decode=True)
         self.text = TextCache(self.ren, font_path, max_items=512)
 
     def _init_input(self):
@@ -1163,8 +1347,11 @@ class CubeSwitchApp(SettingsPanel):
             return
         volume = clamp(int(getattr(self, "sfx_volume", 72)), 0, 100) * 128 // 100
         sdir = os.path.join(BASE_DIR, "assets", "sounds")
-        for key in ("nav_game", "nav_action", "bump", "navigate", "confirm", "back",
-                    "favorite", "filter_open", "launch", "shutdown", "reboot"):
+        for key in ("nav_game", "nav_action", "nav_decide", "bump", "confirm", "back",
+                    "favorite", "filter_open", "footer_focus", "cover_appear",
+                    "launch", "launch_normal", "launch_save", "shutdown", "reboot",
+                    "act_library", "act_album", "act_favorites", "act_apps",
+                    "act_config", "act_power"):
             p = os.path.join(sdir, f"{key}.wav")
             if os.path.exists(p):
                 rw = SDL.SDL_RWFromFile(p.encode("utf-8"), b"rb")
@@ -1179,10 +1366,11 @@ class CubeSwitchApp(SettingsPanel):
             self._load_sounds()
         if key == 'bump' and self.held_act is not None:
             if not self.hold_can_bump:
-                return
+                return None
             self.hold_can_bump = False
         if self.sfx_enabled and MIX and key in self.sounds:
-            MIX.Mix_PlayChannelTimed(-1, self.sounds[key], 0, -1)
+            return MIX.Mix_PlayChannelTimed(-1, self.sounds[key], 0, -1)
+        return None
 
     def _icon_path(self, fn):
         return os.path.join(BASE_DIR, "assets", "icons", fn)
@@ -1662,6 +1850,9 @@ class CubeSwitchApp(SettingsPanel):
             self.filter_idx = 1
 
     def _open_library(self, mode=None):
+        # Entering the library is a natural moment to look for new ROMs.
+        if not self._roms_scanning:
+            self._roms_next_check = 0.0
         if mode is not None:
             self.filter_sys = "ALL"
             self.filter_mode = mode
@@ -1751,7 +1942,23 @@ class CubeSwitchApp(SettingsPanel):
         skip_load = launch_flag(read_launch_swap(), held)
         write_ra_no_load(bool(skip_load))
         self._save_filter_memory()
-        self.play_sfx("launch")
+        # Original Switch launch phases: loading a save state is phase 1
+        # (SeAppletGrayBtnFocus), a normal fresh start is phase 2
+        # (SeBtnDecideRepeat).
+        sfx_key = "launch_save" if not skip_load else "launch_normal"
+        ch = self.play_sfx(sfx_key)
+        if ch is not None and ch >= 0 and MIX:
+            # Wait until the launch cue has finished playing so the game startup
+            # can never cut it off (the whole cue is ~0.7 s).
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    if not MIX.Mix_Playing(ch):
+                        break
+                except Exception:
+                    break
+                SDL.SDL_Delay(10)
+        # Short beat so the last mixed buffer reaches the speaker before exit.
         SDL.SDL_Delay(140)
         gid = game["id"]
         if gid in self.recent:
@@ -1806,6 +2013,8 @@ class CubeSwitchApp(SettingsPanel):
             self._input_settings(act)
         elif self.view == "apps":
             self._input_apps(act)
+        elif self.view == "album":
+            self._input_album(act)
 
     def _input_home(self, act):
         if self.home_zone == "profile":
@@ -1834,7 +2043,7 @@ class CubeSwitchApp(SettingsPanel):
                     self.play_sfx("bump")
             elif act == "DOWN":
                 self.home_zone = "actions"
-                self.play_sfx("nav_action")
+                self.play_sfx("footer_focus")
             elif act == "UP":
                 self.home_zone = "profile"
                 self.play_sfx("nav_action")
@@ -1859,40 +2068,45 @@ class CubeSwitchApp(SettingsPanel):
             if act == "LEFT":
                 if self.action_idx > 0:
                     self.action_idx -= 1
-                    self.play_sfx("nav_action")
+                    self.play_sfx("nav_decide")
                 else:
                     self.play_sfx("bump")
             elif act == "RIGHT":
                 if self.action_idx < len(self.actions) - 1:
                     self.action_idx += 1
-                    self.play_sfx("nav_action")
+                    self.play_sfx("nav_decide")
                 else:
                     self.play_sfx("bump")
             elif act == "UP" or act == "B":
                 self.home_zone = "games"
-                self.play_sfx("nav_action")
+                self.play_sfx("footer_focus")
             elif act == "DOWN":
                 self.play_sfx("bump")
             elif act == "A":
                 aid = self.actions[self.action_idx][0]
+                # Each bottom circular button plays its own original Switch
+                # entry sound (EntSet for settings, sleep for power, ...).
                 if aid == "library":
-                    self.play_sfx("confirm")
+                    self.play_sfx("act_library")
                     self._open_library()
+                elif aid == "album":
+                    self.play_sfx("act_album")
+                    self._open_album()
                 elif aid == "favorites":
-                    self.play_sfx("confirm")
+                    self.play_sfx("act_favorites")
                     self._open_library("fav")
                 elif aid == "apps":
-                    self.play_sfx("confirm")
+                    self.play_sfx("act_apps")
                     self.apps_list = discover_apps()
                     self.app_idx = clamp(self.app_idx, 0, max(0, len(self.apps_list) - 1))
                     self.view = "apps"
                 elif aid == "config":
-                    self.play_sfx("confirm")
+                    self.play_sfx("act_config")
                     SDL.SDL_Delay(90)
                     self.exit_cmd = "ACTION|config"
                     self.running = False
                 elif aid == "power":
-                    self.play_sfx("filter_open")
+                    self.play_sfx("act_power")
                     self.power_idx = 0
                     self.view = "power"
 
@@ -2201,6 +2415,7 @@ class CubeSwitchApp(SettingsPanel):
                 elif k == 120:            self.handle_action("X")
                 elif k == 121:            self.handle_action("Y")
                 elif k in (109, 77):      self.handle_action("MENU")
+                elif k == 9:              self.handle_action("SELECT")
             elif t == SDL_KEYUP:
                 k = ev.key.keysym.sym
                 if k in (13, 32, 97):  self._a_release()
@@ -2218,6 +2433,7 @@ class CubeSwitchApp(SettingsPanel):
                 elif b == 1:  self.handle_action("B")
                 elif b == 2:  self.handle_action("X")
                 elif b == 3:  self.handle_action("Y")
+                elif b == 4:  self.handle_action("SELECT")
                 elif b == 5:  self.handle_action("MENU")
                 elif b == 9:  self._start_hold("L1")
                 elif b == 10: self._start_hold("R1")
@@ -2294,6 +2510,778 @@ class CubeSwitchApp(SettingsPanel):
             had_event = True
         return had_event
 
+    # -------------------- Album (Switch-style screenshot & media library) --------------------
+
+    def _album_cache_dir(self):
+        d = os.path.join(DATA_DIR, "album_cache")
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+        return d
+
+    def _album_load_meta(self):
+        if self._album_meta is not None:
+            return self._album_meta
+        meta = {}
+        p = os.path.join(DATA_DIR, "album_meta.json")
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                meta = data
+        except (OSError, ValueError, TypeError):
+            meta = {}
+        self._album_meta = meta
+        return meta
+
+    def _album_save_meta(self):
+        if self._album_meta is None:
+            return
+        p = os.path.join(DATA_DIR, "album_meta.json")
+        try:
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._album_meta, f, ensure_ascii=False)
+            os.replace(tmp, p)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _album_shot_ts(path, mtime):
+        m = re.search(r"(\d{8})_(\d{4})", os.path.basename(path))
+        if m:
+            try:
+                t = time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M")
+                return int(time.mktime(t))
+            except (ValueError, OverflowError):
+                pass
+        return int(mtime)
+
+    def _album_sessions(self):
+        """Build [(start, end, game_id)] from muOS playtime track records."""
+        if not self.game_by_id:
+            return []
+        path_map = {}
+        base_map = {}
+        for g in self.game_by_id.values():
+            p = g.get("path")
+            if p:
+                path_map[p] = g["id"]
+                base_map[os.path.basename(p)] = g["id"]
+        out = []
+        try:
+            names = os.listdir(TRACK_DIR)
+        except OSError:
+            return out
+        for fn in names:
+            if not fn.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(TRACK_DIR, fn), "r", encoding="utf-8") as f:
+                    d = json.load(f)
+            except (OSError, ValueError, TypeError):
+                continue
+            gid = path_map.get(d.get("path", "")) or base_map.get(os.path.basename(d.get("path", "") or ""), "")
+            for s in d.get("sessions") or []:
+                try:
+                    st = int(s.get("start", 0))
+                    ln = int(s.get("length", 0))
+                except (TypeError, ValueError):
+                    continue
+                if st <= 0:
+                    continue
+                out.append((st - 8, st + max(ln, 0) + 8, gid))
+        out.sort(key=lambda x: x[0])
+        return out
+
+    @staticmethod
+    def _album_match_game(ts, sessions):
+        lo, hi = 0, len(sessions) - 1
+        best = ""
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            st, en, gid = sessions[mid]
+            if ts < st:
+                hi = mid - 1
+            elif ts > en:
+                lo = mid + 1
+            else:
+                if gid:
+                    return gid
+                lo = mid + 1
+        for st, en, gid in sessions:
+            if st <= ts <= en and gid:
+                best = gid
+                break
+        return best
+
+    def _album_video_probe(self, path, mtime, size):
+        """Return cached meta for a video; generate thumbnail with ffmpeg if needed."""
+        meta = self._album_load_meta()
+        stem = hashlib.md5(path.encode("utf-8", "replace")).hexdigest()[:16]
+        tdir = self._album_cache_dir()
+        thumb = os.path.join(tdir, stem + ".jpg")
+        rec = meta.get(path)
+        if rec and rec.get("mt") == mtime and rec.get("size") == size and os.path.exists(thumb):
+            return rec
+        dur, w, h = 0.0, 0, 0
+        try:
+            out = subprocess.run(
+                ["/usr/bin/ffprobe", "-v", "error", "-show_entries",
+                 "format=duration:stream=width,height", "-of", "json", path],
+                capture_output=True, text=True, timeout=8).stdout
+            data = json.loads(out or "{}")
+            try:
+                dur = float(data.get("format", {}).get("duration", 0) or 0)
+            except (TypeError, ValueError):
+                dur = 0.0
+            for s in data.get("streams", []) or []:
+                if s.get("width") and s.get("height"):
+                    w, h = int(s["width"]), int(s["height"])
+                    break
+        except Exception:
+            pass
+        if dur > 0:
+            tmp = thumb + ".tmp.jpg"
+            try:
+                subprocess.run(
+                    ["/usr/bin/ffmpeg", "-v", "error", "-y", "-ss", "%.2f" % min(1.0, dur * 0.25),
+                     "-i", path, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "4", tmp],
+                    capture_output=True, timeout=20)
+                if os.path.exists(tmp) and os.path.getsize(tmp) > 0:
+                    os.replace(tmp, thumb)
+            except Exception:
+                pass
+        rec = {"mt": mtime, "size": size, "dur": round(dur, 2), "w": w, "h": h, "thumb": thumb}
+        meta[path] = rec
+        self._album_dirty_meta = True
+        return rec
+
+    def _album_scan_worker(self, resume_path):
+        items = []
+        seen = set()
+        sessions = self._album_sessions()
+        dirs = []
+        try:
+            os.makedirs(ALBUM_USER_DIR, exist_ok=True)
+        except OSError:
+            pass
+        dirs.append((ALBUM_SCREENSHOT_DIR, "system"))
+        dirs.append((ALBUM_USER_DIR, "user"))
+        for d in ALBUM_EXTRA_DIRS:
+            if os.path.isdir(d):
+                dirs.append((d, "user"))
+        for d, source in dirs:
+            if not d or not os.path.isdir(d):
+                continue
+            try:
+                names = sorted(os.listdir(d))
+            except OSError:
+                continue
+            for fn in names:
+                if fn.startswith("."):
+                    continue
+                p = os.path.join(d, fn)
+                if p in seen or not os.path.isfile(p):
+                    continue
+                ext = os.path.splitext(fn)[1].lower()
+                if ext in ALBUM_IMAGE_EXTS:
+                    kind = "image"
+                elif ext in ALBUM_VIDEO_EXTS:
+                    kind = "video"
+                else:
+                    continue
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                if st.st_size <= 0:
+                    continue
+                seen.add(p)
+                mtime = st.st_mtime
+                # Prefer the file's own timestamp: the muOS file name only has
+                # minute precision, which can both miss a session that started
+                # mid-minute and wrongly claim a shot taken just after a game
+                # exited. The name is only a fallback when mtime is unusable.
+                ts = int(mtime) if mtime > 0 else self._album_shot_ts(p, mtime)
+                gid = self._album_match_game(ts, sessions) if source == "system" else ""
+                item = {
+                    "path": p, "kind": kind, "mtime": mtime, "ts": ts, "game": gid,
+                    "source": source, "size": st.st_size, "dur": 0.0, "thumb": "",
+                }
+                if kind == "video":
+                    rec = self._album_video_probe(p, mtime, st.st_size)
+                    item["dur"] = rec.get("dur", 0.0)
+                    item["thumb"] = rec.get("thumb", "") if os.path.exists(rec.get("thumb", "")) else ""
+                items.append(item)
+        items.sort(key=lambda it: (-it["ts"], it["path"]))
+        with self._album_lock:
+            self._album_jobs.discard(resume_path)
+            self._album_pending_result = (items, resume_path)
+
+    def _start_album_scan(self, resume_path=""):
+        with self._album_lock:
+            if self._album_jobs:
+                return
+            job = resume_path or "scan"
+            self._album_jobs.add(job)
+        t = threading.Thread(target=self._album_scan_worker, args=(job,), daemon=True)
+        t.start()
+
+    def _album_apply_filters(self):
+        items = self.album_items
+        if self.album_kind == "image":
+            items = [it for it in items if it["kind"] == "image"]
+        elif self.album_kind == "video":
+            items = [it for it in items if it["kind"] == "video"]
+        if self.album_game == "__other__":
+            items = [it for it in items if not it.get("game")]
+        elif self.album_game != "ALL":
+            items = [it for it in items if it.get("game") == self.album_game]
+        self.album_shown = items
+        self.album_idx = clamp(self.album_idx, 0, max(0, len(items) - 1))
+
+    def _album_build_chips(self):
+        """Top filter row: 全部 + one chip per game that owns media + 其他."""
+        counts = {}
+        other = 0
+        for it in self.album_items:
+            gid = it.get("game") or ""
+            if gid:
+                counts[gid] = counts.get(gid, 0) + 1
+            else:
+                other += 1
+        chips = [("ALL", "全部", len(self.album_items), "")]
+        ordered = sorted(
+            counts.items(),
+            key=lambda kv: (-kv[1], (self._title(self.game_by_id[kv[0]]) if kv[0] in self.game_by_id else kv[0]).lower()),
+        )
+        for gid, cnt in ordered:
+            g = self.game_by_id.get(gid)
+            chips.append((gid, self._title(g) if g else gid, cnt, (g or {}).get("cover") or ""))
+        if other:
+            chips.append(("__other__", "其他", other, ""))
+        self.album_chips = chips
+
+    def _album_chip_index(self):
+        for i, chip in enumerate(self.album_chips):
+            if chip[0] == self.album_game:
+                return i
+        return 0
+
+    def _album_select_chip(self, idx):
+        if not self.album_chips:
+            return False
+        idx = clamp(idx, 0, len(self.album_chips) - 1)
+        val = self.album_chips[idx][0]
+        if val == self.album_game:
+            return False
+        self.album_game = val
+        self.album_idx = 0
+        self.album_cam_y = 0.0
+        self._album_apply_filters()
+        self._needs_draw = True
+        return True
+
+    def _album_build_filter_entries(self):
+        entries = [("header", "显示内容")]
+        imgs = sum(1 for it in self.album_items if it["kind"] == "image")
+        vids = sum(1 for it in self.album_items if it["kind"] == "video")
+        entries.append(("kind", "all", "全部", len(self.album_items)))
+        entries.append(("kind", "image", "图片", imgs))
+        entries.append(("kind", "video", "视频", vids))
+        # Game filtering lives in the top chip row, so this drawer only picks
+        # the media kind.
+        self.album_filter_entries = entries
+
+    def _album_open_filter(self):
+        self._album_build_filter_entries()
+        self.album_filter_open = True
+        # land on the current selection if possible
+        idx = 1
+        for i, ent in enumerate(self.album_filter_entries):
+            if ent[0] == "header":
+                continue
+            if (ent[0] == "kind" and ent[1] == self.album_kind) or (ent[0] == "game" and ent[1] == self.album_game):
+                idx = i
+                break
+        self.album_filter_idx = idx
+        self.play_sfx("filter_open")
+
+    def _album_filter_label(self):
+        parts = []
+        parts.append({"all": "全部", "image": "图片", "video": "视频"}.get(self.album_kind, "全部"))
+        if self.album_game == "__other__":
+            parts.append("其他")
+        elif self.album_game != "ALL":
+            g = self.game_by_id.get(self.album_game)
+            parts.append(self._title(g) if g else self.album_game)
+        return " · ".join(parts)
+
+    def _album_game_label(self, item):
+        gid = item.get("game") or ""
+        if gid and gid in self.game_by_id:
+            return self._title(self.game_by_id[gid])
+        if item.get("source") == "system":
+            return "系统截图"
+        return "其他"
+
+    def _open_album(self):
+        self._ensure_library_loaded()
+        self._stop_hold()
+        self.album_zone = "grid"
+        self.album_viewer = False
+        self.album_filter_open = False
+        self.album_select_mode = False
+        self.album_marked = set()
+        self.album_del_confirm = None
+        self.album_viewer_zoom = 1.0
+        self.album_viewer_pan = [0.0, 0.0]
+        self.album_viewer_info = True
+        self.view = "album"
+        self._album_pending = False
+        self._start_album_scan()
+
+    def _maybe_resume_album(self):
+        try:
+            with open(ALBUM_RESUME_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return
+        try:
+            os.remove(ALBUM_RESUME_PATH)
+        except OSError:
+            pass
+        path = data.get("path", "") if isinstance(data, dict) else ""
+        self._album_resume_path = path
+        self._ensure_library_loaded()
+        self.album_viewer = False
+        self.album_filter_open = False
+        self.album_select_mode = False
+        self.album_marked = set()
+        self.album_del_confirm = None
+        self.album_kind = "all"
+        self.album_game = "ALL"
+        self.view = "album"
+        self._start_album_scan()
+
+    def _album_tick(self):
+        dirty = False
+        with self._album_lock:
+            res = getattr(self, "_album_pending_result", None)
+            if res is not None:
+                self._album_pending_result = None
+                dirty = True
+        if dirty and res is not None:
+            items, _ = res
+            tomb = getattr(self, "_album_tombstones", None) or set()
+            if tomb:
+                items = [it for it in items if it.get("path") not in tomb]
+                meta = self._album_load_meta()
+                for p in list(tomb):
+                    meta.pop(p, None)
+            self.album_items = items
+            if self.album_game not in ("ALL", "__other__") and self.album_game not in {it.get("game") for it in items}:
+                self.album_game = "ALL"
+            self._album_apply_filters()
+            self._album_build_chips()
+            target = self._album_resume_path
+            if target:
+                for i, it in enumerate(self.album_shown):
+                    if it["path"] == target:
+                        self.album_idx = i
+                        # Coming back from playback is not a user action, so
+                        # restore the viewer without any sound.
+                        self._album_open_viewer(it, silent=True)
+                        break
+                self._album_resume_path = ""
+            self._album_save_meta()
+            self._needs_draw = True
+            return True
+        if getattr(self, "_album_dirty_meta", False) and not self._album_jobs:
+            self._album_dirty_meta = False
+            self._album_save_meta()
+        return False
+
+    def _album_play_video(self, item):
+        path = item["path"]
+        try:
+            with open(ALBUM_RESUME_PATH, "w", encoding="utf-8") as f:
+                json.dump({"path": path}, f, ensure_ascii=False)
+        except OSError:
+            pass
+        # No sound here: starting a video must not play the "enter" effect.
+        self.exit_cmd = f"MEDIA|{path}"
+        self.running = False
+
+    def _album_open_viewer(self, item, silent=False):
+        self.album_viewer = True
+        self.album_viewer_zoom = 1.0
+        self.album_viewer_pan = [0.0, 0.0]
+        self.album_viewer_info = True
+        if not silent:
+            self.play_sfx("confirm")
+
+    def _album_close_viewer(self):
+        self.album_viewer = False
+        self.play_sfx("back")
+
+    def _album_open_delete(self, paths):
+        paths = [p for p in paths if p]
+        if not paths:
+            self.play_sfx("bump")
+            return
+        self.album_del_confirm = {"paths": paths, "choice": 0}
+        self.play_sfx("filter_open")
+
+    def _album_do_delete(self, paths):
+        gone = set(p for p in paths if p)
+        if not gone:
+            return
+        meta = self._album_load_meta()
+        cache_dir = os.path.abspath(self._album_cache_dir())
+        for p in list(gone):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+            rec = meta.pop(p, None)
+            thumb = rec.get("thumb") if isinstance(rec, dict) else ""
+            if thumb and os.path.abspath(thumb).startswith(cache_dir + os.sep):
+                try:
+                    os.remove(thumb)
+                except OSError:
+                    pass
+            self.tex_album.drop(p)
+            if thumb:
+                self.tex_album.drop(thumb)
+            if self._album_resume_path == p:
+                self._album_resume_path = ""
+        self._album_dirty_meta = True
+        self._album_save_meta()
+        self._album_dirty_meta = False
+        self._album_tombstones.update(gone)
+        self.album_items = [it for it in self.album_items if it.get("path") not in gone]
+        if self.album_game not in ("ALL", "__other__") and self.album_game not in {it.get("game") for it in self.album_items}:
+            self.album_game = "ALL"
+        self._album_apply_filters()
+        self._album_build_chips()
+        self.album_marked.clear()
+        self.album_select_mode = False
+        self._needs_draw = True
+
+    def _exit_album_select(self):
+        self.album_select_mode = False
+        self.album_marked.clear()
+        self.play_sfx("back")
+
+    def _input_album_delete_confirm(self, act):
+        d = self.album_del_confirm
+        if not d:
+            return
+        if act == "B":
+            self.album_del_confirm = None
+            self.play_sfx("back")
+            return
+        if act in ("LEFT", "RIGHT"):
+            want = 0 if act == "LEFT" else 1
+            if int(d.get("choice", 0)) != want:
+                d["choice"] = want
+                self.play_sfx("nav_action")
+            else:
+                self.play_sfx("bump")
+            return
+        if act == "A":
+            if int(d.get("choice", 0)) == 1:
+                paths = list(d.get("paths") or [])
+                self.album_del_confirm = None
+                self.play_sfx("confirm")
+                self._album_do_delete(paths)
+            else:
+                self.album_del_confirm = None
+                self.play_sfx("back")
+            return
+
+    def _album_move(self, act, page_step):
+        n = len(self.album_shown)
+        if n == 0:
+            self.play_sfx("bump")
+            return
+        idx = self.album_idx
+        cols = ALBUM_COLS
+        if act == "LEFT":
+            if idx % cols > 0:
+                idx -= 1
+            else:
+                self.play_sfx("bump"); return
+        elif act == "RIGHT":
+            if idx % cols < cols - 1 and idx + 1 < n:
+                idx += 1
+            else:
+                self.play_sfx("bump"); return
+        elif act == "UP":
+            if idx - cols >= 0:
+                idx -= cols
+            else:
+                self.play_sfx("bump"); return
+        elif act == "DOWN":
+            if idx + cols < n:
+                idx += cols
+            elif (idx // cols) < ((n - 1) // cols):
+                idx = n - 1
+            else:
+                self.play_sfx("bump"); return
+        elif act in ("L1", "R1"):
+            # Same fast page flip as the all-games grid: jump one screen of rows
+            # while keeping the current column.
+            view_h = ALBUM_BOT - (ALBUM_TOP + ALBUM_GRID_PAD)
+            page_rows = max(1, int(view_h // (ALBUM_TILE + ALBUM_GAP)))
+            step = -page_rows if act == "L1" else page_rows
+            col = idx % cols
+            row = idx // cols
+            total_rows = (n + cols - 1) // cols
+            tr = clamp(row + step, 0, total_rows - 1)
+            if tr == row:
+                self.play_sfx("bump"); return
+            first = tr * cols
+            last = min(n - 1, first + cols - 1)
+            idx = min(first + col, last)
+        self.album_idx = idx
+        self.play_sfx("nav_game")
+
+    def _input_album(self, act):
+        if self.album_viewer:
+            self._input_album_viewer(act)
+            return
+        if self.album_filter_open:
+            if act in ("B", "Y"):
+                self.album_filter_open = False
+                self.play_sfx("back")
+                return
+            if act in ("UP", "DOWN", "L1", "R1"):
+                step = {"UP": -1, "DOWN": 1, "L1": -5, "R1": 5}[act]
+                idx = self.album_filter_idx + step
+                while 0 <= idx < len(self.album_filter_entries) and self.album_filter_entries[idx][0] == "header":
+                    idx += (1 if step > 0 else -1)
+                idx = clamp(idx, 0, len(self.album_filter_entries) - 1)
+                if self.album_filter_entries and self.album_filter_entries[idx][0] == "header":
+                    idx = clamp(idx + (1 if step > 0 else -1), 0, len(self.album_filter_entries) - 1)
+                if idx != self.album_filter_idx:
+                    self.album_filter_idx = idx
+                    self.play_sfx("nav_action")
+                else:
+                    self.play_sfx("bump")
+                return
+            if act == "A":
+                ent = self.album_filter_entries[self.album_filter_idx]
+                kind, val = ent[0], ent[1]
+                if kind == "kind":
+                    self.album_kind = val
+                elif kind == "game":
+                    self.album_game = val
+                self.album_idx = 0
+                self.album_cam_y = 0.0
+                self._album_apply_filters()
+                self.album_filter_open = False
+                self.play_sfx("confirm")
+            return
+        if self.album_del_confirm:
+            self._input_album_delete_confirm(act)
+            return
+        if act == "SELECT":
+            if self.album_select_mode:
+                self._exit_album_select()
+            elif self.album_shown:
+                self.album_select_mode = True
+                self.album_marked.clear()
+                self.album_zone = "grid"
+                self.play_sfx("filter_open")
+            else:
+                self.play_sfx("bump")
+            return
+        if self.album_select_mode:
+            if act == "B":
+                self._exit_album_select()
+                return
+            if act == "Y":
+                self.play_sfx("bump")
+                return
+            if act in ("LEFT", "RIGHT", "UP", "DOWN", "L1", "R1"):
+                if act == "UP" and self.album_idx < ALBUM_COLS:
+                    self.play_sfx("bump")
+                    return
+                self._album_move(act, 0)
+                return
+            if act == "A":
+                if not self.album_shown:
+                    self.play_sfx("bump")
+                    return
+                p = self.album_shown[self.album_idx]["path"]
+                if p in self.album_marked:
+                    self.album_marked.discard(p)
+                    self.play_sfx("nav_action")
+                else:
+                    self.album_marked.add(p)
+                    self.play_sfx("confirm")
+                return
+            if act == "X":
+                paths = [it["path"] for it in self.album_shown if it["path"] in self.album_marked]
+                if not paths:
+                    self.play_sfx("bump")
+                    return
+                self._album_open_delete(paths)
+                return
+            return
+        if act == "B":
+            self.play_sfx("back")
+            self.view = "home"
+            self.home_zone = "actions"
+            return
+        if act == "Y":
+            self._album_open_filter()
+            return
+        if self.album_zone == "chips":
+            if act in ("LEFT", "RIGHT", "L1", "R1"):
+                step = {"LEFT": -1, "RIGHT": 1, "L1": -3, "R1": 3}[act]
+                idx = self._album_chip_index()
+                if 0 <= idx + step < len(self.album_chips):
+                    self._album_select_chip(idx + step)
+                    self.play_sfx("nav_decide")
+                else:
+                    self.play_sfx("bump")
+            elif act in ("DOWN", "A"):
+                self.album_zone = "grid"
+                self.play_sfx("footer_focus")
+            elif act == "X":
+                self.play_sfx("bump")
+            return
+        if act == "X":
+            if not self.album_shown:
+                self.play_sfx("bump")
+                return
+            self._album_open_delete([self.album_shown[self.album_idx]["path"]])
+            return
+        if act == "UP" and self.album_idx < ALBUM_COLS:
+            self.album_zone = "chips"
+            self.play_sfx("footer_focus")
+            return
+        if act in ("LEFT", "RIGHT", "UP", "DOWN", "L1", "R1"):
+            self._album_move(act, 0)
+            return
+        if act == "A":
+            if not self.album_shown:
+                self.play_sfx("bump")
+                return
+            item = self.album_shown[self.album_idx]
+            if item["kind"] == "video":
+                self._album_play_video(item)
+            else:
+                self._album_open_viewer(item)
+
+    def _input_album_viewer(self, act):
+        if act == "B":
+            self._album_close_viewer()
+            return
+        if act in ("LEFT", "RIGHT"):
+            self._album_viewer_step(-1 if act == "LEFT" else 1)
+            return
+        if act in ("UP", "DOWN"):
+            self._album_move(act, 3)
+            self.album_viewer_zoom = 1.0
+            self.album_viewer_pan = [0.0, 0.0]
+            self.album_viewer_info = True
+            return
+        if act == "A":
+            if self.album_shown and self.album_shown[self.album_idx]["kind"] == "video":
+                self._album_play_video(self.album_shown[self.album_idx])
+            else:
+                self.album_viewer_info = not self.album_viewer_info
+                self.play_sfx("confirm")
+            return
+        if act == "X":
+            self.album_viewer_info = not self.album_viewer_info
+            self.play_sfx("confirm")
+            return
+        if act == "R2":
+            if self.album_viewer_zoom < 4.0:
+                self.album_viewer_zoom = min(4.0, self.album_viewer_zoom * 2.0)
+                self.play_sfx("nav_action")
+            else:
+                self.play_sfx("bump")
+            return
+        if act == "L2":
+            if self.album_viewer_zoom > 1.0:
+                self.album_viewer_zoom = max(1.0, self.album_viewer_zoom / 2.0)
+                if self.album_viewer_zoom <= 1.0:
+                    self.album_viewer_pan = [0.0, 0.0]
+                self.play_sfx("nav_action")
+            else:
+                self.play_sfx("bump")
+            return
+
+    def _album_viewer_step(self, step):
+        n = len(self.album_shown)
+        if n == 0:
+            return
+        target = clamp(self.album_idx + step, 0, n - 1)
+        if target == self.album_idx:
+            self.play_sfx("bump")
+            return
+        self.album_idx = target
+        self.album_viewer_zoom = 1.0
+        self.album_viewer_pan = [0.0, 0.0]
+        self.album_viewer_info = True
+        self.play_sfx("nav_game")
+
+    # -------------------- Cover appear effect (Switch SeBtnPreDecide) --------------------
+
+    def _queue_cover_appear(self):
+        """Queue SeBtnPreDecide for each cover whose expand animation just finished.
+
+        TexCache.flush_uploads records the covers that finished decoding this frame;
+        they are the cards whose radial reveal is starting, so a fast scroll lights
+        them up outward from the focus in a soft wave (throttled, never a machine gun).
+        """
+        done = []
+        if getattr(self.tex_covers, "last_uploaded", None):
+            # Home (主页) stays silent; only the all-games list plays the
+            # cover-appear wave.
+            if self.view == "library":
+                done += self.tex_covers.last_uploaded
+            self.tex_covers.last_uploaded = []
+        if getattr(self.tex_album, "last_uploaded", None):
+            if self.view == "album" and not self.album_viewer and not self.album_filter_open:
+                done += self.tex_album.last_uploaded
+            self.tex_album.last_uploaded = []
+        if not done or not self.sfx_enabled:
+            return
+        now = time.monotonic()
+        for n, _ in enumerate(done):
+            if len(self._cover_sfx_queue) >= 24:
+                break
+            self._cover_sfx_queue.append(now + n * 0.035)
+
+    def _flush_cover_sfx(self, now):
+        if not self._cover_sfx_queue:
+            return
+        if self.view == "home":
+            # 主页 never plays the cover-loading sound, even leftovers queued
+            # right before switching back from the library.
+            self._cover_sfx_queue = []
+            return
+        if not self.sfx_enabled:
+            self._cover_sfx_queue = []
+            return
+        due = 0
+        while _cover_due(self._cover_sfx_queue, now):
+            self._cover_sfx_queue.pop(0)
+            due += 1
+            if due >= 1:
+                break
+        if due:
+            self.play_sfx("cover_appear")
+
     # -------------------- Rendering --------------------
 
     def _refresh_status(self, now=None):
@@ -2345,6 +3333,9 @@ class CubeSwitchApp(SettingsPanel):
         elif self.view == "apps":
             tw, _ = self.text.draw("应用程序", 30, HEADER_CY - 2, 26, COL_TEXT, valign="center")
             self.text.draw(f"{len(self.apps_list)}", 30 + tw + 12, HEADER_CY - 1, 17, COL_CYAN, valign="center")
+        elif self.view == "album":
+            tw, _ = self.text.draw("相册", 30, HEADER_CY - 2, 26, COL_TEXT, valign="center")
+            self.text.draw(f"{len(self.album_shown)}", 30 + tw + 12, HEADER_CY - 1, 17, COL_CYAN, valign="center")
         else:
             title = "全部游戏"
             if self.filter_mode == "fav":
@@ -2437,20 +3428,48 @@ class CubeSwitchApp(SettingsPanel):
             hints = self._setting_hints()
         elif self.view == "apps":
             hints = [("b", "返回"), ("a", "打开")]
+        elif self.view == "album":
+            if self.album_viewer:
+                hints = [("b", "返回")] if self.album_viewer_zoom <= 1.0 else [("l2r2", "缩放"), ("b", "返回")]
+            elif self.album_filter_open:
+                hints = [("b", "关闭"), ("a", "应用")]
+            elif self.album_del_confirm:
+                hints = [("directions", "切换"), ("b", "取消"), ("a", "确认")]
+            elif self.album_select_mode:
+                hints = [("directions", "移动"), ("a", "勾选"), ("x", "删除"), ("b", "退出")]
+            elif self.album_zone == "chips":
+                hints = [("directions", "选择"), ("b", "返回"), ("a", "确定")]
+            else:
+                hints = [("lr", "翻页"), ("select", "多选"), ("x", "删除"), ("y", "类型"), ("b", "返回"), ("a", "查看")]
         else:
             hints = [("b", "取消"), ("a", "确认")]
 
         rx = WIN_W - 30
+        # The album grid carries six hints; tighten its spacing so every hint
+        # stays clear of the handheld glyph on the left.
+        item_gap = 16 if self.view == "album" else 24
         for btn_id, label in reversed(hints):
             tw, _ = self.text.draw(label, rx, FOOTER_CY, 19, COL_TEXT, align="right", valign="center")
             rx -= tw + 8
             ic = self.tex_icons.get(self._icon_path(f"btn_{btn_id}.png"))
-            bw = 58 if btn_id == "l2r2" else (32 if btn_id == "directions" else 28)
+            bw = 68 if btn_id == "select" else (58 if btn_id in ("l2r2", "lr") else (32 if btn_id == "directions" else 28))
             bh = 28
             if ic:
                 r = SDL_Rect(rx - bw, FOOTER_CY - bh // 2, bw, bh)
                 SDL.SDL_RenderCopy(self.ren, ic[0], None, ctypes.byref(r))
-            rx -= bw + 24
+            rx -= bw + item_gap
+
+        # Auto-rescan banner sits between the handheld glyph and the hints.
+        if self._roms_scanning:
+            btxt = "正在扫描新游戏…"
+        elif self._roms_banner and time.monotonic() < self._roms_banner_until:
+            btxt = self._roms_banner
+        else:
+            btxt = ""
+        if btxt:
+            avail = (rx + item_gap) - 96 - 10
+            if avail >= 80:
+                self.text.draw(btxt, 96, FOOTER_CY, 16, COL_CYAN, valign="center", max_w=avail)
 
     def _platform_label(self, game):
         return self.sys_label_map.get(game["sys"], game["sys"])
@@ -2479,37 +3498,30 @@ class CubeSwitchApp(SettingsPanel):
         return total, h
 
     def _draw_game_card(self, game, x, y, w, h, selected, t, sync_cover=True):
-        # Card background surface
-        fill_rect(self.ren, x, y, w, h, COL_SURFACE)
-        # Load real cover or uniform console placeholder card
+        # Card background surface: while a cover is still decoding (or missing)
+        # the card is a clean deep-grey block with no glyph, no platform badge
+        # and no artwork text; the real cover simply appears in its place once
+        # it is ready.
         cover = game.get("cover")
         tex_item = self.tex_covers.get(cover, sync=sync_cover, urgent=selected or sync_cover) if cover else None
-        if not tex_item:
-            tex_item = self.tex_icons.get(self._card_placeholder(game["sys"]))
-
         if tex_item:
+            fill_rect(self.ren, x, y, w, h, COL_SURFACE)
             r = SDL_Rect(int(x), int(y), int(w), int(h))
             SDL.SDL_RenderCopy(self.ren, tex_item[0], None, ctypes.byref(r))
+
+            # Favorite star badge in top-right corner (only over real artwork)
+            if game["id"] in self.favorites and self.badge:
+                sb = self.tex_icons.get(self._icon_path("ui_star_badge.png"))
+                if sb:
+                    bs = 38 if h >= 200 else 30
+                    r = SDL_Rect(int(x + w - bs - 6), int(y + 6), bs, bs)
+                    SDL.SDL_RenderCopy(self.ren, sb[0], None, ctypes.byref(r))
+        else:
+            fill_rect(self.ren, x, y, w, h, COL_COVER_PLACEHOLDER)
 
         # Subtle crisp 1px dark border when unselected
         if not selected:
             draw_rect(self.ren, x, y, w, h, (62, 66, 74), alpha=180, thick=1)
-
-        # Favorite star badge in top-right corner
-        if game["id"] in self.favorites and self.badge:
-            sb = self.tex_icons.get(self._icon_path("ui_star_badge.png"))
-            if sb:
-                bs = 38 if h >= 200 else 30
-                r = SDL_Rect(int(x + w - bs - 6), int(y + 6), bs, bs)
-                SDL.SDL_RenderCopy(self.ren, sb[0], None, ctypes.byref(r))
-
-        # Keep actual artwork unobstructed.
-        if not cover:
-            tag = self.sys_label_map.get(game["sys"], game["sys"])
-            # Draw subtle translucent dark pill
-            tw_est = min(w - 16, max(44, len(tag) * 11 + 14))
-            fill_rect(self.ren, x + 8, y + h - 28, tw_est, 21, (16, 18, 22), alpha=190)
-            self.text.draw(tag, x + 8 + tw_est // 2, y + h - 27, 13, (220, 226, 236), align="center", max_w=tw_est - 6)
 
         if selected:
             frame_tex = self.tex_icons.get(self._icon_path("ui_focus_frame.png"))
@@ -3032,6 +4044,367 @@ class CubeSwitchApp(SettingsPanel):
             self.text.draw('确认', int(mx + mw * 0.68), my + mh - 31, 20, COL_CYAN, align='center', valign='center')
             fill_rect(self.ren, int(mx + mw * 0.68) - 24, my + mh - 12, 48, 3, COL_CYAN)
 
+    def _draw_album_viewer_hints(self):
+        fill_rect(self.ren, 28, FOOTER_Y, WIN_W - 56, 1, COL_DIVIDER)
+        if self.album_shown and self.album_shown[self.album_idx]["kind"] == "video":
+            hints = [("b", "返回"), ("a", "播放")]
+        elif self.album_viewer_zoom > 1.0:
+            hints = [("l2r2", "缩放"), ("b", "返回")]
+        else:
+            hints = [("b", "返回")]
+        rx = WIN_W - 30
+        for btn_id, label in reversed(hints):
+            tw, _ = self.text.draw(label, rx, FOOTER_CY, 19, COL_TEXT, align="right", valign="center")
+            rx -= tw + 8
+            ic = self.tex_icons.get(self._icon_path(f"btn_{btn_id}.png"))
+            bw = 58 if btn_id in ("l2r2", "lr") else (32 if btn_id == "directions" else 28)
+            bh = 28
+            if ic:
+                r = SDL_Rect(rx - bw, FOOTER_CY - bh // 2, bw, bh)
+                SDL.SDL_RenderCopy(self.ren, ic[0], None, ctypes.byref(r))
+            rx -= bw + 24
+
+    def _draw_album(self, t):
+        if self.album_viewer:
+            self._draw_album_viewer(t)
+            return
+        if self.album_filter_open:
+            self._draw_album_filter(t)
+            return
+        self._draw_album_chips(t)
+        fill_rect(self.ren, 28, ALBUM_CHIP_Y + ALBUM_CHIP_D + 10, WIN_W - 56, 1, COL_DIVIDER)
+        n = len(self.album_shown)
+        if not self.album_shown:
+            self.text.draw("暂无内容", WIN_W // 2, 320, 24, COL_SUBTEXT, align="center")
+            self.text.draw("系统截图目录里的图片会自动出现在这里", WIN_W // 2, 356, 17, COL_SUBTEXT, align="center", max_w=WIN_W - 80)
+            self.text.draw("也可把图片或视频放到 /mnt/mmc/MUOS/album/", WIN_W // 2, 386, 16, COL_SUBTEXT, align="center", max_w=WIN_W - 80)
+            return
+        cols = ALBUM_COLS
+        tile = ALBUM_TILE
+        gap = ALBUM_GAP
+        margin_x = (WIN_W - cols * tile - (cols - 1) * gap) // 2
+        row_stride = tile + gap
+        rows = (n + cols - 1) // cols
+        view_top = ALBUM_TOP + ALBUM_GRID_PAD
+        view_h = ALBUM_BOT - view_top
+        sel_row = self.album_idx // cols
+        target = clamp(sel_row * row_stride - view_h * 0.40, 0, max(0, rows * row_stride - view_h + 8))
+        self.album_cam_y = lerp(self.album_cam_y, target, 0.25 if self.motion else 1.0)
+        cam = self.album_cam_y
+        clip = SDL_Rect(0, ALBUM_TOP, WIN_W, ALBUM_BOT - ALBUM_TOP)
+        SDL.SDL_RenderSetClipRect(self.ren, ctypes.byref(clip))
+        first_row = max(0, int(cam // row_stride) - 1)
+        last_row = min(rows - 1, int((cam + view_h) // row_stride) + 1)
+        grid_focus = (self.album_zone == "grid")
+        sel_draw = None
+        for i in range(first_row * cols, min(n, (last_row + 1) * cols)):
+            r_i, c_i = divmod(i, cols)
+            x = margin_x + c_i * (tile + gap)
+            y = view_top + r_i * row_stride - cam
+            item = self.album_shown[i]
+            is_sel = (i == self.album_idx)
+            if is_sel:
+                sel_draw = (item, i, x, y)
+            else:
+                self._album_tile(item, x, y, tile, is_sel, t, focused=grid_focus)
+        if sel_draw:
+            item, i, x, y = sel_draw
+            self._album_tile(item, x, y, tile, True, t, focused=grid_focus)
+        SDL.SDL_RenderSetClipRect(self.ren, None)
+        # Async priority expands radially outward from the focused tile, like the
+        # all-games grid, so fast paging never wastes decode work on stale cells.
+        sel_row_i, sel_col_i = divmod(self.album_idx, cols)
+        cand = []
+        for i in range(n):
+            r_i, c_i = divmod(i, cols)
+            if i == self.album_idx:
+                d2 = 0.0
+            else:
+                dr = (r_i - sel_row_i) * row_stride
+                dx = (c_i - sel_col_i) * (tile + gap)
+                d2 = dr * dr + dx * dx
+            cand.append((d2, i))
+        cand.sort(key=lambda x: (x[0], x[1]))
+        self.tex_album.prioritize([self.album_shown[it[1]]["thumb"] or self.album_shown[it[1]]["path"] for it in cand[:96]])
+        total_h = rows * row_stride
+        if total_h > view_h:
+            sb_h = max(30, int(view_h * view_h / total_h))
+            sb_y = view_top + int((view_h - sb_h) * (cam / max(1.0, total_h - view_h + 8)))
+            fill_rect(self.ren, WIN_W - 10, sb_y, 4, sb_h, (96, 102, 114))
+        if self.album_select_mode:
+            marked_n = len(self.album_marked)
+            if marked_n:
+                self.text.draw(f"已选 {marked_n} 项", WIN_W // 2, 628, 16, COL_CYAN, align="center", valign="center", max_w=WIN_W - 90)
+            else:
+                self.text.draw("按 A 勾选要删除的文件", WIN_W // 2, 628, 16, COL_SUBTEXT, align="center", valign="center", max_w=WIN_W - 90)
+        elif self.album_zone == "chips" and self.album_chips:
+            _, label, cnt, _ = self.album_chips[self._album_chip_index()]
+            self.text.draw(f"{label} · {cnt} 项", WIN_W // 2, 628, 16, COL_SUBTEXT, align="center", valign="center", max_w=WIN_W - 90)
+        else:
+            item = self.album_shown[self.album_idx]
+            self.text.draw(self._album_game_label(item), WIN_W // 2, 628, 16, COL_SUBTEXT, align="center", valign="center", max_w=WIN_W - 90)
+        if self.album_del_confirm:
+            self._draw_album_delete_modal()
+
+    def _draw_album_delete_modal(self):
+        d = self.album_del_confirm
+        if not d:
+            return
+        paths = [p for p in (d.get("paths") or []) if p]
+        n = len(paths)
+        if n == 0:
+            return
+        fill_rect(self.ren, 0, 0, WIN_W, WIN_H, (0, 0, 0), alpha=155)
+        cw, ch = 440, 224
+        cx, cy = (WIN_W - cw) // 2, 244
+        fill_rect(self.ren, cx, cy, cw, ch, COL_PANEL)
+        draw_rect(self.ren, cx, cy, cw, ch, (92, 96, 104), thick=2)
+        title = "删除这 1 个文件？" if n == 1 else f"删除所选的 {n} 个文件？"
+        self.text.draw(title, cx + 28, cy + 36, 23, COL_TEXT, valign="center")
+        fill_rect(self.ren, cx + 24, cy + 66, cw - 48, 1, COL_DIVIDER)
+        if n == 1:
+            self.text.draw(os.path.basename(paths[0]), cx + 32, cy + 106, 19, COL_TEXT, valign="center", max_w=cw - 64)
+        else:
+            self.text.draw(f"共 {n} 个文件", cx + 32, cy + 106, 19, COL_TEXT, valign="center")
+        self.text.draw("将从设备中永久移除，无法恢复", cx + 32, cy + 142, 18, COL_SUBTEXT, valign="center")
+        choice = int(d.get("choice", 0))
+        for i, label in ((0, "取消"), (1, "删除")):
+            bx = int(cx + cw * (0.34 if i == 0 else 0.68))
+            is_sel = (choice == i)
+            self.text.draw(label, bx, cy + ch - 31, 20, COL_CYAN if is_sel else COL_SUBTEXT, align="center", valign="center")
+            if is_sel:
+                fill_rect(self.ren, bx - 24, cy + ch - 12, 48, 3, COL_CYAN)
+
+    def _draw_album_chips(self, t):
+        """Native-style filter row: circular game chips above the media grid."""
+        chips = self.album_chips
+        if not chips:
+            return
+        d = ALBUM_CHIP_D
+        gap = ALBUM_CHIP_GAP
+        rad = d // 2
+        sel = self._album_chip_index()
+        chips_focus = (self.album_zone == "chips")
+        total = len(chips) * d + (len(chips) - 1) * gap
+        view_w = WIN_W - 60
+        sel_x = sel * (d + gap)
+        cam = clamp(sel_x - view_w // 2 + rad, 0, max(0, total - view_w))
+        x0 = 30 - cam
+        cy = ALBUM_CHIP_Y + rad
+        clip = SDL_Rect(0, ALBUM_CHIP_Y - 6, WIN_W, d + 12)
+        SDL.SDL_RenderSetClipRect(self.ren, ctypes.byref(clip))
+        for i, (val, label, cnt, cover) in enumerate(chips):
+            x = x0 + i * (d + gap)
+            if x + d < 0 or x > WIN_W:
+                continue
+            cx = x + rad
+            fill_circle(self.ren, cx, cy, rad, COL_SURFACE)
+            tex = None
+            if cover:
+                tex = self.tex_covers.get(cover, sync=False, urgent=(i == sel))
+            elif val == "ALL":
+                tex = self.tex_icons.get(self._icon_path("ui_all_software.png"))
+            if tex:
+                src_w, src_h = tex[1], tex[2]
+                side = min(src_w, src_h)
+                sr = SDL_Rect((src_w - side) // 2, (src_h - side) // 2, side, side)
+                if cover:
+                    dr = SDL_Rect(int(x), int(ALBUM_CHIP_Y), d, d)
+                    SDL.SDL_RenderCopy(self.ren, tex[0], ctypes.byref(sr), ctypes.byref(dr))
+                    # Mask the square corners outside the circle with the page colour.
+                    for dy in range(-rad, rad + 1):
+                        ddx = int(math.sqrt(rad * rad - dy * dy))
+                        if ddx < rad:
+                            fill_rect(self.ren, cx - rad, cy + dy, rad - ddx, 1, COL_BG)
+                            fill_rect(self.ren, cx + ddx, cy + dy, rad - ddx, 1, COL_BG)
+                else:
+                    # Glyph chips sit inside the disc with a margin.
+                    inner = int(d * 0.58)
+                    dr = SDL_Rect(int(cx - inner // 2), int(cy - inner // 2), inner, inner)
+                    SDL.SDL_RenderCopy(self.ren, tex[0], ctypes.byref(sr), ctypes.byref(dr))
+            else:
+                self.text.draw(label[:2], cx, cy, 16, COL_TEXT, align="center", valign="center")
+            if i == sel and chips_focus:
+                col, _ = switch_pulse_color(t)
+                draw_circle_ring(self.ren, cx, cy, rad + 2, 3, col)
+            else:
+                draw_circle_ring(self.ren, cx, cy, rad, 1, (70, 76, 88), alpha=200)
+        SDL.SDL_RenderSetClipRect(self.ren, None)
+        if not chips_focus:
+            # Active filter is marked with a quiet accent bar instead of a frame
+            # so the chip row and the grid never show two selections at once.
+            sx = x0 + sel * (d + gap) + rad
+            if -40 <= sx <= WIN_W + 40:
+                fill_rect(self.ren, int(sx) - 14, ALBUM_CHIP_Y + d + 4, 28, 3, (58, 160, 255), alpha=210)
+
+    def _album_tile(self, item, x, y, size, selected, t, focused=True):
+        fill_rect(self.ren, x, y, size, size, COL_COVER_PLACEHOLDER)
+        tex = self.tex_album.get(item.get("thumb") or item["path"], sync=False, urgent=selected)
+        if tex:
+            src_w, src_h = tex[1], tex[2]
+            side = min(src_w, src_h)
+            sx = (src_w - side) // 2
+            sy = (src_h - side) // 2
+            sr = SDL_Rect(sx, sy, side, side)
+            dr = SDL_Rect(int(x), int(y), size, size)
+            SDL.SDL_RenderCopy(self.ren, tex[0], ctypes.byref(sr), ctypes.byref(dr))
+        if item["kind"] == "video":
+            cx, cy = x + size // 2, y + size // 2
+            fill_circle(self.ren, cx, cy, 26, (20, 22, 26), alpha=150)
+            draw_circle_ring(self.ren, cx, cy, 26, 2, (245, 247, 250), alpha=220)
+            pts = [(cx - 7, cy - 11), (cx - 7, cy + 11), (cx + 11, cy)]
+            SDL.SDL_SetRenderDrawColor(self.ren, 246, 248, 250, 240)
+            for k in range(3):
+                ax, ay = pts[k]
+                bx, by = pts[(k + 1) % 3]
+                SDL.SDL_RenderDrawLine(self.ren, int(ax), int(ay), int(bx), int(by))
+            dur = item.get("dur") or 0
+            if dur > 0:
+                label = "%d:%02d" % (int(dur) // 60, int(dur) % 60)
+                tw = 46
+                fill_rect(self.ren, x + size - tw - 6, y + size - 24, tw, 19, (16, 18, 22), alpha=190)
+                self.text.draw(label, x + size - tw // 2 - 6, y + size - 16, 13, (238, 240, 244), align="center", valign="center")
+        if not selected:
+            draw_rect(self.ren, x, y, size, size, (62, 66, 74), alpha=180, thick=1)
+        elif not focused:
+            # The chip row owns the focus; keep only a calm marker on the tile.
+            draw_rect(self.ren, x, y, size, size, (110, 116, 130), alpha=200, thick=1)
+        else:
+            draw_switch_focus_rect(self.ren, x, y, size, size, t,
+                                   self.tex_icons.get(self._icon_path("ui_focus_frame.png")))
+        if self.album_select_mode:
+            marked = (item.get("path") in self.album_marked)
+            if marked:
+                fill_rect(self.ren, x, y, size, size, (58, 160, 255), alpha=28)
+            ix, iy = int(x), int(y)
+            bx, by, rr = ix + size - 24, iy + 24, 15
+            if marked:
+                fill_circle(self.ren, bx, by, rr, (58, 160, 255))
+                SDL.SDL_SetRenderDrawColor(self.ren, 250, 252, 255, 255)
+                p0, p1, p2 = (bx - 7, by), (bx - 2, by + 5), (bx + 8, by - 6)
+                for off in (-1, 0, 1):
+                    SDL.SDL_RenderDrawLine(self.ren, int(p0[0] + off), int(p0[1]), int(p1[0] + off), int(p1[1]))
+                    SDL.SDL_RenderDrawLine(self.ren, int(p1[0] + off), int(p1[1]), int(p2[0] + off), int(p2[1]))
+            else:
+                fill_circle(self.ren, bx, by, rr, (20, 22, 26), alpha=140)
+                draw_circle_ring(self.ren, bx, by, rr, 2, (245, 247, 250), alpha=230)
+            if marked:
+                draw_rect(self.ren, x, y, size, size, (58, 160, 255), alpha=255, thick=3)
+
+    def _draw_album_filter(self, t):
+        fill_rect(self.ren, 0, 0, WIN_W, WIN_H, (0, 0, 0), alpha=155)
+        pw = 430
+        px = WIN_W - pw
+        fill_rect(self.ren, px, 0, pw, FOOTER_Y, COL_PANEL)
+        fill_rect(self.ren, px, 0, 2, FOOTER_Y, (64, 70, 82))
+        self.text.draw("相册筛选", px + 26, 24, 26, COL_TEXT)
+        fill_rect(self.ren, px + 24, 68, pw - 48, 1, COL_DIVIDER)
+        y0 = 78
+        lh = FOOTER_Y - y0 - 10
+        rh = 46
+        total = len(self.album_filter_entries)
+        target = clamp(self.album_filter_idx * rh - lh * 0.42, 0, max(0, total * rh - lh + 12))
+        self.album_filter_cam_y = lerp(self.album_filter_cam_y, target, 0.25 if self.motion else 1.0)
+        clip = SDL_Rect(px + 6, y0, pw - 12, lh)
+        SDL.SDL_RenderSetClipRect(self.ren, ctypes.byref(clip))
+        for i, ent in enumerate(self.album_filter_entries):
+            ey = y0 + i * rh - self.album_filter_cam_y
+            if ey + rh < y0 or ey > y0 + lh:
+                continue
+            kind = ent[0]
+            if kind == "header":
+                self.text.draw(ent[1], px + 26, ey + 14, 16, COL_SUBTEXT)
+                continue
+            val, label, cnt = ent[1], ent[2], ent[3]
+            is_sel = i == self.album_filter_idx
+            active = (kind == "kind" and self.album_kind == val) or (kind == "game" and self.album_game == val)
+            if is_sel:
+                fill_rect(self.ren, px + 18, ey + 3, pw - 36, rh - 6, COL_SURFACE_HI)
+                col, _ = switch_pulse_color(t)
+                fill_rect(self.ren, px + 18, ey + 7, 4, rh - 14, col)
+                draw_rect(self.ren, px + 18, ey + 3, pw - 36, rh - 6, col, thick=2)
+            tcol = COL_CYAN if active else COL_TEXT
+            self.text.draw(("✓ " if active else "") + label, px + 34, ey + rh // 2 - 2, 19, tcol, valign="center", max_w=280)
+            self.text.draw(str(cnt), WIN_W - 34, ey + rh // 2 - 2, 16, COL_SUBTEXT, align="right", valign="center")
+        SDL.SDL_RenderSetClipRect(self.ren, None)
+
+    def _draw_album_viewer(self, t):
+        fill_rect(self.ren, 0, 0, WIN_W, WIN_H, (10, 11, 13))
+        if not self.album_shown:
+            self.text.draw("没有可显示的内容", WIN_W // 2, 340, 24, COL_SUBTEXT, align="center", valign="center")
+            return
+        item = self.album_shown[self.album_idx]
+        if item["kind"] == "video":
+            # The preview is drawn exactly where mpv will draw the video, so
+            # the hand-off to playback is seamless. A large play glyph marks it
+            # as a preview; no caption text and no info bar.
+            self._album_viewer_frame(item)
+            return
+        else:
+            tex = self.tex_album.get(item["path"], sync=True, urgent=True)
+            if tex:
+                tw, th = tex[1], tex[2]
+                avail_w = WIN_W - 48
+                avail_h = 568 - 24
+                base = min(avail_w / max(1, tw), avail_h / max(1, th))
+                scale = base * self.album_viewer_zoom
+                dw, dh = max(1, int(tw * scale)), max(1, int(th * scale))
+                max_pan_x = max(0.0, (dw - WIN_W) / 2.0)
+                max_pan_y = max(0.0, (dh - avail_h) / 2.0)
+                px, py = self.album_viewer_pan
+                px = clamp(px, -max_pan_x, max_pan_x)
+                py = clamp(py, -max_pan_y, max_pan_y)
+                self.album_viewer_pan = [px, py]
+                dx = int(WIN_W / 2 - dw / 2 - px)
+                dy = int(72 + avail_h / 2 - dh / 2 - py)
+                if dw <= WIN_W and dh <= avail_h:
+                    dx = (WIN_W - dw) // 2
+                    dy = 72 + (avail_h - dh) // 2
+                clip = SDL_Rect(0, 72, WIN_W, 568)
+                SDL.SDL_RenderSetClipRect(self.ren, ctypes.byref(clip))
+                r = SDL_Rect(dx, dy, dw, dh)
+                SDL.SDL_RenderCopy(self.ren, tex[0], None, ctypes.byref(r))
+                SDL.SDL_RenderSetClipRect(self.ren, None)
+            else:
+                self.text.draw("正在加载图片…", WIN_W // 2, 340, 22, COL_SUBTEXT, align="center", valign="center")
+        if self.album_viewer_info:
+            fill_rect(self.ren, 0, 584, WIN_W, 62, (22, 24, 28), alpha=225)
+            fill_rect(self.ren, 24, 584, WIN_W - 48, 1, COL_DIVIDER)
+            dur = item.get("dur") or 0
+            kind_label = "视频" if item["kind"] == "video" else "图片"
+            if item["kind"] == "video" and dur > 0:
+                kind_label += " · %d:%02d" % (int(dur) // 60, int(dur) % 60)
+            self.text.draw(self._album_game_label(item), 30, 600, 18, COL_TEXT, valign="center", max_w=420)
+            self.text.draw(f"{kind_label}    {self.album_idx + 1} / {len(self.album_shown)}", WIN_W - 30, 600, 16, COL_SUBTEXT, align="right", valign="center")
+            self.text.draw(os.path.basename(item["path"]), 30, 624, 14, COL_SUBTEXT, valign="center", max_w=WIN_W - 60)
+            if self.album_viewer_zoom > 1.0:
+                self.text.draw("%.0f%%" % (self.album_viewer_zoom * 100), WIN_W // 2, 600, 16, COL_CYAN, align="center", valign="center")
+
+    def _album_viewer_frame(self, item):
+        """Draw the video preview at playback size (fullscreen, keep aspect)."""
+        tex = self.tex_album.get(item.get("thumb") or item["path"], sync=False, urgent=True)
+        if not tex:
+            return
+        src_w, src_h = tex[1], tex[2]
+        sc = min(WIN_W / max(1, src_w), WIN_H / max(1, src_h))
+        dw, dh = max(1, int(src_w * sc)), max(1, int(src_h * sc))
+        dx = (WIN_W - dw) // 2
+        dy = (WIN_H - dh) // 2
+        r = SDL_Rect(dx, dy, dw, dh)
+        SDL.SDL_RenderCopy(self.ren, tex[0], None, ctypes.byref(r))
+        # Slight dim plus a large play glyph so the frame reads as a preview.
+        fill_rect(self.ren, dx, dy, dw, dh, (0, 0, 0), alpha=60)
+        cx, cy = dx + dw // 2, dy + dh // 2
+        rad = 46
+        fill_circle(self.ren, cx, cy, rad, (16, 18, 22), alpha=175)
+        draw_circle_ring(self.ren, cx, cy, rad, 3, (245, 247, 250), alpha=235)
+        SDL.SDL_SetRenderDrawColor(self.ren, 246, 248, 250, 240)
+        half = 20
+        for yy in range(-half, half + 1):
+            w = int(34 * (1 - abs(yy) / float(half)))
+            if w > 0:
+                SDL.SDL_RenderDrawLine(self.ren, cx - 13, cy + yy, cx - 13 + w, cy + yy)
+
     def _draw_apps(self, t):
         fill_rect(self.ren, 28, 94, WIN_W - 56, 1, COL_DIVIDER)
         n = len(self.apps_list)
@@ -3197,9 +4570,15 @@ class CubeSwitchApp(SettingsPanel):
             return True
         if self.notice and now < self.notice_until:
             return True
+        if self._roms_banner and now < self._roms_banner_until:
+            return True
         if getattr(self, 'pending', None):
             return True
-        if self.tex_covers.has_ready():
+        if self.tex_covers.has_ready() or self.tex_album.has_ready():
+            return True
+        if self._album_jobs or self._album_pending_result is not None:
+            return True
+        if self._cover_sfx_queue:
             return True
         return False
 
@@ -3217,6 +4596,9 @@ class CubeSwitchApp(SettingsPanel):
             if self.notice and now >= self.notice_until:
                 self.notice = ''
                 self._needs_draw = True
+            if self._roms_banner and now >= self._roms_banner_until:
+                self._roms_banner = ""
+                self._needs_draw = True
             self._flush_filter_memory()
             active = self._continuous_ui(now)
             if self._needs_draw or active or warmup_frames > 0:
@@ -3230,13 +4612,19 @@ class CubeSwitchApp(SettingsPanel):
                     self._poll_volume_hud()
                 if self._tick_settings():
                     self._needs_draw = True
+                self._album_tick()
+                self._roms_tick()
                 self.tex_covers.flush_uploads(max_uploads=6, budget_ms=5.0)
+                self.tex_album.flush_uploads(max_uploads=6, budget_ms=5.0)
+                self._queue_cover_appear()
+                self._flush_cover_sfx(time.monotonic())
                 t = time.monotonic() - t0
 
                 SDL.SDL_SetRenderDrawColor(self.ren, COL_BG[0], COL_BG[1], COL_BG[2], 255)
                 SDL.SDL_RenderClear(self.ren)
 
-                self._draw_header()
+                if not (self.view == "album" and self.album_viewer):
+                    self._draw_header()
                 if self.view == "home":
                     self._draw_home(t)
                     if self.quick_open:
@@ -3252,7 +4640,12 @@ class CubeSwitchApp(SettingsPanel):
                 elif self.view == "power":
                     self._draw_home(t)
                     self._draw_power_modal(t)
-                self._draw_footer()
+                elif self.view == "album":
+                    self._draw_album(t)
+                if not (self.view == "album" and self.album_viewer):
+                    self._draw_footer()
+                else:
+                    self._draw_album_viewer_hints()
                 if not self.quick_open:
                     self._draw_volume_hud()
 
@@ -3282,6 +4675,9 @@ class CubeSwitchApp(SettingsPanel):
                     self._poll_volume_hud()
                 if self._tick_settings():
                     self._needs_draw = True
+                self._album_tick()
+                self._roms_tick()
+                self._flush_cover_sfx(now)
                 if self._refresh_status(now):
                     self._needs_draw = True
                 if self._clock() != self._last_clock:
@@ -3296,6 +4692,7 @@ class CubeSwitchApp(SettingsPanel):
 
     def cleanup(self):
         self.tex_covers.clear()
+        self.tex_album.clear()
         self.tex_icons.clear()
         self.text.clear()
         if MIX:
